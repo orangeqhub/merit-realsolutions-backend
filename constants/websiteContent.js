@@ -1,0 +1,16 @@
+'use strict';
+
+const CONTENT_STATUSES = ['ACTIVE', 'INACTIVE'];
+
+const TESTIMONIAL_CUSTOMER_TYPES = [
+  'BUYER',
+  'SELLER',
+  'INVESTOR',
+  'BUILDER',
+  'PARTNER',
+];
+
+module.exports = {
+  CONTENT_STATUSES,
+  TESTIMONIAL_CUSTOMER_TYPES,
+};

@@ -1,0 +1,57 @@
+'use strict';
+
+const MEETING_REMINDER_STAGES = [
+  '1_DAY_BEFORE',
+  '1_HOUR_BEFORE',
+  '30_MIN_BEFORE',
+  '10_MIN_BEFORE',
+  'AT_TIME',
+  'OVERDUE',
+];
+
+const DEFAULT_REMINDER_STAGES = [...MEETING_REMINDER_STAGES];
+
+const MEETING_OUTCOMES = [
+  'INTERESTED',
+  'NEED_FOLLOW_UP',
+  'NEGOTIATION',
+  'BOOKED',
+  'NOT_INTERESTED',
+  'CANCELLED',
+];
+
+const REMINDER_STAGE_CONFIG = {
+  '1_DAY_BEFORE': { msBefore: 24 * 60 * 60 * 1000, label: '1 day before', priority: 'MEDIUM' },
+  '1_HOUR_BEFORE': { msBefore: 60 * 60 * 1000, label: '1 hour before', priority: 'MEDIUM' },
+  '30_MIN_BEFORE': { msBefore: 30 * 60 * 1000, label: '30 minutes before', priority: 'HIGH' },
+  '10_MIN_BEFORE': { msBefore: 10 * 60 * 1000, label: '10 minutes before', priority: 'HIGH' },
+  AT_TIME: { msBefore: 0, label: 'Meeting time', priority: 'URGENT', showPopup: true },
+  OVERDUE: { msAfter: 15 * 60 * 1000, label: 'Overdue', priority: 'URGENT' },
+};
+
+const OUTCOME_TO_LIFECYCLE = {
+  INTERESTED: 'SALES_CONTACTED',
+  NEED_FOLLOW_UP: 'SALES_CONTACTED',
+  NEGOTIATION: 'NEGOTIATION_STARTED',
+  BOOKED: 'BOOKING_CREATED',
+  NOT_INTERESTED: 'NOT_INTERESTED',
+  CANCELLED: 'CUSTOMER_CANCELLED',
+};
+
+const OUTCOME_TO_LEAD_STATUS = {
+  INTERESTED: 'INTERESTED',
+  NEED_FOLLOW_UP: 'CONTACTED',
+  NEGOTIATION: 'NEGOTIATION',
+  BOOKED: 'BOOKED',
+  NOT_INTERESTED: 'REJECTED',
+  CANCELLED: 'CLOSED',
+};
+
+module.exports = {
+  MEETING_REMINDER_STAGES,
+  DEFAULT_REMINDER_STAGES,
+  MEETING_OUTCOMES,
+  REMINDER_STAGE_CONFIG,
+  OUTCOME_TO_LIFECYCLE,
+  OUTCOME_TO_LEAD_STATUS,
+};
