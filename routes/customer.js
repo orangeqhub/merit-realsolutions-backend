@@ -20,6 +20,7 @@ const setAllowedRoles = (roles) => (req, res, next) => {
 };
 
 router.post('/auth/login', setAllowedRoles([ROLES.CUSTOMER]), loginRules, authController.login);
+router.post('/auth/forgot-password', customerPortalController.forgotPassword);
 router.get('/auth/me', skipPasswordSetupCheck, authMiddleware, authorizeRoles(ROLES.CUSTOMER), authController.getMe);
 router.post('/auth/set-permanent-password', skipPasswordSetupCheck, authMiddleware, authorizeRoles(ROLES.CUSTOMER), setPermanentPasswordRules, authController.setPermanentPassword);
 router.post('/auth/change-password', skipPasswordSetupCheck, authMiddleware, authorizeRoles(ROLES.CUSTOMER), changePasswordRules, authController.changePassword);
@@ -67,5 +68,18 @@ router.get('/lead-lifecycle', salesLifecycleController.getLeadLifecycle);
 router.get('/notifications', customerPortalController.listNotifications);
 router.patch('/notifications/:id/read', customerPortalController.markNotificationRead);
 router.patch('/notifications/read-all', customerPortalController.markAllNotificationsRead);
+
+router.get('/plot-reservations', customerPortalController.listPlotReservations);
+router.get('/plot-reservations/:reservationId', customerPortalController.getPlotReservation);
+router.get('/plot-bookings', customerPortalController.listPlotBookings);
+router.get('/plot-bookings/:bookingId', customerPortalController.getPlotBooking);
+router.get('/my-plot-map', customerPortalController.getMyPlotMap);
+
+const financeModuleController = require('../controllers/financeModuleController');
+router.get('/finance/ledgers/:bookingId', financeModuleController.getLedger);
+router.get('/finance/receipts/:paymentId', financeModuleController.getReceipt);
+router.get('/finance/registrations', financeModuleController.listRegistrations);
+router.get('/finance/registrations/:id', financeModuleController.getRegistration);
+router.get('/finance/documents/:bookingId/versions', financeModuleController.documentVersions);
 
 module.exports = router;

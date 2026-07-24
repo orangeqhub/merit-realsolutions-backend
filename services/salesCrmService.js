@@ -131,7 +131,9 @@ class SalesCrmService {
     if (!customer || customer.role !== ROLES.CUSTOMER) throw new Error('CUSTOMER_NOT_FOUND');
 
     const assignee = await User.findByPk(assigneeUserId);
-    if (!assignee || !SALES_ROLES.includes(assignee.role)) throw new Error('INVALID_ASSIGNEE');
+    if (!assignee || ![...SALES_ROLES, ROLES.CHANNEL_AGENT].includes(assignee.role)) {
+      throw new Error('INVALID_ASSIGNEE');
+    }
 
     const tx = await sequelize.transaction();
     try {
@@ -534,6 +536,7 @@ class SalesCrmService {
       notifications,
       onboardedCustomers,
       commissionSummary,
+      plotMetrics,
     ] = await Promise.all([
       PartnerCustomerAssignment.count({ where: { ...userFilter, isActive: true } }),
       PartnerLead.count({
@@ -556,6 +559,7 @@ class SalesCrmService {
       this.listNotifications({ pageSize: 10 }, user),
       require('./salesCustomerService').getCustomerCounts(user),
       salesCommissionService.getUserCommissionSummary(ctx.userId),
+      require('./salesPlotCrmService').getDashboardMetrics(user).catch(() => null),
     ]);
 
     const directReports = await User.findAll({
@@ -607,6 +611,19 @@ class SalesCrmService {
         teamMembers: directReports.length,
         revenue: commissionSummary.totalRevenue,
         commission: commissionSummary.totalCommission,
+        activeReservations: plotMetrics?.stats?.activeReservations || 0,
+        activeBookings: plotMetrics?.stats?.activeBookings || 0,
+        pendingPayments: plotMetrics?.stats?.pendingPayments || 0,
+        upcomingSiteVisits: plotMetrics?.stats?.upcomingSiteVisits || todaysMeetings.length,
+        revenueGenerated: plotMetrics?.stats?.revenueGenerated || commissionSummary.totalRevenue || 0,
+        monthlySalesTarget: plotMetrics?.stats?.monthlySalesTarget || 0,
+        achievementPct: plotMetrics?.stats?.achievementPct || 0,
+      },
+      charts: plotMetrics?.charts || {
+        reservationsByStatus: [],
+        bookingsByMonth: [],
+        revenueTrend: [],
+        agentPerformance: [],
       },
       assignedAreas: inventory.areas,
       assignedInventory: inventory,

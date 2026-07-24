@@ -20,6 +20,8 @@ function formatVenture(row) {
   };
 }
 
+const plotSalesEngine = require('./plotSalesEngine');
+
 class AdminDashboardService {
   async computeCollectedRevenue() {
     return financialSummaryService.computeCollectedRevenue();
@@ -34,6 +36,7 @@ class AdminDashboardService {
       financialMetrics,
       recentBookingResult,
       ventureRows,
+      plotSales,
     ] = await Promise.all([
       salesCrmService.getAdminDashboardStats(),
       salesLifecycleService.getLifecycleReports(),
@@ -42,11 +45,13 @@ class AdminDashboardService {
       financialSummaryService.getCollectionMetrics(),
       bookingService.listAdmin({ page: 1, pageSize: 8 }),
       ventureCatalogService.listActive(),
+      plotSalesEngine.dashboardService.getOverview(),
     ]);
 
     return {
       crm,
       lifecycle,
+      plotSales,
       properties: {
         published: publishedProperties,
         total: totalProperties,

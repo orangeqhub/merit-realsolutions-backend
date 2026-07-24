@@ -8,11 +8,13 @@ async function ensureUserHierarchyEnums() {
     'AREA_BUSINESS_PARTNER',
     'AREA_BUSINESS_COORDINATOR',
     'AREA_BUSINESS_EXECUTIVE',
+    'CHANNEL_AGENT',
   ];
   for (const value of roleValues) {
     await sequelize.query(`ALTER TYPE "enum_Users_role" ADD VALUE IF NOT EXISTS '${value}'`);
   }
   await sequelize.query(`ALTER TYPE "enum_Users_status" ADD VALUE IF NOT EXISTS 'LOCKED'`);
+  await sequelize.query(`ALTER TYPE "enum_Users_status" ADD VALUE IF NOT EXISTS 'PENDING'`);
 }
 
 async function migrateUsersTable() {
@@ -564,6 +566,111 @@ async function ensureDefaultAdmin() {
   console.log(`[startup] Default admin created (${adminEmail}). Change password after first login.`);
 }
 
+async function migrateSalesCrmPlotTables() {
+  await sequelize.query(`
+    ALTER TABLE partner_leads ADD COLUMN IF NOT EXISTS "layoutRef" VARCHAR(255);
+    ALTER TABLE partner_leads ADD COLUMN IF NOT EXISTS "layoutName" VARCHAR(255);
+    ALTER TABLE partner_leads ADD COLUMN IF NOT EXISTS "plotRef" VARCHAR(255);
+    ALTER TABLE partner_leads ADD COLUMN IF NOT EXISTS "plotNumber" VARCHAR(64);
+    ALTER TABLE partner_followups ADD COLUMN IF NOT EXISTS channel VARCHAR(32) DEFAULT 'CALL';
+  `);
+}
+
+async function migrateAgentPortalTables() {
+  await sequelize.query(`
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "agencyName" VARCHAR(255);
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "gstNumber" VARCHAR(32);
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "reraNumber" VARCHAR(64);
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "bankAccountNumber" VARCHAR(64);
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "bankIfsc" VARCHAR(32);
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "bankName" VARCHAR(255);
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "bankAccountHolder" VARCHAR(255);
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "agentApprovedAt" TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "agentApprovedBy" INTEGER;
+  `);
+}
+
+async function migrateFinanceRegistrationTables() {
+  await sequelize.query(`
+    ALTER TABLE "Bookings" ADD COLUMN IF NOT EXISTS "discountAmount" DECIMAL(15,2) DEFAULT 0;
+    ALTER TABLE "Bookings" ADD COLUMN IF NOT EXISTS "lateFeeAmount" DECIMAL(15,2) DEFAULT 0;
+    ALTER TABLE "Bookings" ADD COLUMN IF NOT EXISTS "registrationCharges" DECIMAL(15,2) DEFAULT 0;
+    ALTER TABLE "Bookings" ADD COLUMN IF NOT EXISTS "stampDuty" DECIMAL(15,2) DEFAULT 0;
+
+    ALTER TABLE "Payments" ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+    ALTER TABLE "Payments" ADD COLUMN IF NOT EXISTS "receiptType" VARCHAR(32);
+    ALTER TABLE "Payments" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP WITH TIME ZONE;
+    ALTER TABLE "Payments" ADD COLUMN IF NOT EXISTS "deletedByUserId" INTEGER;
+
+    ALTER TABLE sale_legal_documents ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+    ALTER TABLE sale_legal_documents ADD COLUMN IF NOT EXISTS "previousDocumentId" INTEGER;
+    ALTER TABLE sale_legal_documents ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP WITH TIME ZONE;
+
+    CREATE TABLE IF NOT EXISTS plot_registrations (
+      id SERIAL PRIMARY KEY,
+      uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+      "registrationNumber" VARCHAR(64) NOT NULL UNIQUE,
+      "bookingId" INTEGER NOT NULL,
+      "customerUserId" INTEGER,
+      "customerName" VARCHAR(255),
+      mobile VARCHAR(32),
+      "ventureRef" VARCHAR(255),
+      "ventureName" VARCHAR(255),
+      "layoutRef" VARCHAR(255),
+      "layoutName" VARCHAR(255),
+      "plotRef" VARCHAR(255),
+      "plotNumber" VARCHAR(64),
+      "registrationDate" DATE,
+      "scheduledAt" TIMESTAMP WITH TIME ZONE,
+      "registrationOffice" VARCHAR(255),
+      "executiveUserId" INTEGER,
+      "registrationCharges" DECIMAL(15,2) NOT NULL DEFAULT 0,
+      "stampDuty" DECIMAL(15,2) NOT NULL DEFAULT 0,
+      status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+      remarks TEXT,
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      "createdByUserId" INTEGER,
+      "updatedByUserId" INTEGER,
+      "deletedAt" TIMESTAMP WITH TIME ZONE,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS plot_registrations_booking_idx ON plot_registrations ("bookingId");
+    CREATE INDEX IF NOT EXISTS plot_registrations_status_idx ON plot_registrations (status);
+    CREATE UNIQUE INDEX IF NOT EXISTS plot_registrations_booking_active_uidx
+      ON plot_registrations ("bookingId")
+      WHERE "deletedAt" IS NULL;
+
+    CREATE TABLE IF NOT EXISTS booking_installments (
+      id SERIAL PRIMARY KEY,
+      uuid UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+      "bookingId" INTEGER NOT NULL,
+      "installmentNumber" INTEGER NOT NULL,
+      "dueDate" DATE,
+      amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+      "paidAmount" DECIMAL(15,2) NOT NULL DEFAULT 0,
+      "pendingAmount" DECIMAL(15,2) NOT NULL DEFAULT 0,
+      "paidDate" TIMESTAMP WITH TIME ZONE,
+      "paymentMethod" VARCHAR(64),
+      "receiptNumber" VARCHAR(64),
+      "paymentId" INTEGER,
+      status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+      remarks TEXT,
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      "createdByUserId" INTEGER,
+      "updatedByUserId" INTEGER,
+      "deletedAt" TIMESTAMP WITH TIME ZONE,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS booking_installments_booking_idx ON booking_installments ("bookingId");
+    CREATE INDEX IF NOT EXISTS booking_installments_status_idx ON booking_installments (status);
+    CREATE UNIQUE INDEX IF NOT EXISTS booking_installments_booking_number_uidx
+      ON booking_installments ("bookingId", "installmentNumber")
+      WHERE "deletedAt" IS NULL;
+  `);
+}
+
 module.exports = {
   ensureUserHierarchyEnums,
   migrateUsersTable,
@@ -573,6 +680,9 @@ module.exports = {
   migrateMeetingManagementTables,
   migrateBusinessAlertCenterTables,
   migrateWebsiteCmsTables,
+  migrateSalesCrmPlotTables,
+  migrateAgentPortalTables,
+  migrateFinanceRegistrationTables,
   cleanupSiteVisitWorkflowEnums,
   ensureDefaultAdmin,
 };

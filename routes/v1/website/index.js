@@ -11,10 +11,14 @@ const galleryRoutes = require('./gallery');
 const builderRoutes = require('./builders');
 const siteVisitRoutes = require('./siteVisits');
 const ventureRoutes = require('./ventures');
+const layoutRoutes = require('./layouts');
+const plotReservationRoutes = require('./plotReservations');
 const contentRoutes = require('./content');
 
 router.use('/properties', propertyRoutes);
 router.use('/ventures', ventureRoutes);
+router.use('/layouts', layoutRoutes);
+router.use('/plot-reservations', plotReservationRoutes);
 router.use('/property-catalog', propertyCatalogRoutes);
 router.use('/customers', require('./customers'));
 router.use('/bookings', bookingRoutes);

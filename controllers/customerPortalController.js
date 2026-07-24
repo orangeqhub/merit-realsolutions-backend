@@ -15,7 +15,9 @@ function mapError(error, res, next) {
     NOTIFICATION_NOT_FOUND: [404, 'Notification not found.'],
 
     BOOKING_NOT_FOUND: [404, 'Booking not found.'],
-
+    RESERVATION_NOT_FOUND: [404, 'Reservation not found.'],
+    LAYOUT_NOT_FOUND: [404, 'Layout not found.'],
+    FORBIDDEN: [403, 'You are not allowed to access this resource.'],
     BOOKING_NOT_EDITABLE: [400, 'This booking can no longer be edited.'],
 
     BOOKING_CANNOT_BE_CANCELLED: [400, 'Only pending bookings can be cancelled.'],
@@ -541,6 +543,66 @@ class CustomerPortalController {
 
     }
 
+  }
+
+  async listPlotReservations(req, res, next) {
+    try {
+      const customerPlotPortalService = require('../services/customerPlotPortalService');
+      const data = await customerPlotPortalService.listReservations(req.user, req.query);
+      return res.json({ success: true, message: 'Plot reservations retrieved.', data });
+    } catch (error) {
+      return mapError(error, res, next);
+    }
+  }
+
+  async getPlotReservation(req, res, next) {
+    try {
+      const customerPlotPortalService = require('../services/customerPlotPortalService');
+      const data = await customerPlotPortalService.getReservation(req.user, req.params.reservationId);
+      return res.json({ success: true, message: 'Plot reservation retrieved.', data });
+    } catch (error) {
+      return mapError(error, res, next);
+    }
+  }
+
+  async listPlotBookings(req, res, next) {
+    try {
+      const customerPlotPortalService = require('../services/customerPlotPortalService');
+      const data = await customerPlotPortalService.listPlotBookings(req.user, req.query);
+      return res.json({ success: true, message: 'Plot bookings retrieved.', data });
+    } catch (error) {
+      return mapError(error, res, next);
+    }
+  }
+
+  async getPlotBooking(req, res, next) {
+    try {
+      const customerPlotPortalService = require('../services/customerPlotPortalService');
+      const data = await customerPlotPortalService.getPlotBooking(req.user, req.params.bookingId);
+      return res.json({ success: true, message: 'Plot booking retrieved.', data });
+    } catch (error) {
+      return mapError(error, res, next);
+    }
+  }
+
+  async getMyPlotMap(req, res, next) {
+    try {
+      const customerPlotPortalService = require('../services/customerPlotPortalService');
+      const data = await customerPlotPortalService.getMyPlotMap(req.user, req.query);
+      return res.json({ success: true, message: 'Customer plot map retrieved.', data });
+    } catch (error) {
+      return mapError(error, res, next);
+    }
+  }
+
+  async forgotPassword(req, res, next) {
+    try {
+      const customerPlotPortalService = require('../services/customerPlotPortalService');
+      const data = await customerPlotPortalService.forgotPassword(req.body || {});
+      return res.json({ success: true, message: data.message, data });
+    } catch (error) {
+      return mapError(error, res, next);
+    }
   }
 
 }

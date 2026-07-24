@@ -8,6 +8,7 @@ const salesRoutes = require('./sales');
 const salesCrmPortalRoutes = require('./salesCrmPortal');
 const customerRoutes = require('./customer');
 const customersRoutes = require('./customers');
+const agentRoutes = require('./agent');
 const authRoutes = require('./auth');
 const notificationsPortalRoutes = require('./notificationsPortal');
 const v1Routes = require('./v1');
@@ -25,5 +26,6 @@ router.use('/partner/crm', (req, res) => {
   res.redirect(308, `/api/sales/crm${req.url === '/' ? '' : req.url}`);
 });
 router.use('/customer', customerRoutes);
+router.use('/agent', agentRoutes);
 
 module.exports = router;

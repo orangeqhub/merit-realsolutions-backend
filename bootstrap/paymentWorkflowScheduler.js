@@ -4,6 +4,7 @@ const bookingService = require('../services/bookingService');
 const bookingRepository = require('../repositories/bookingRepository');
 const paymentSyncService = require('../services/paymentSyncService');
 const propertyRepository = require('../repositories/propertyRepository');
+const plotSalesEngine = require('../services/plotSalesEngine');
 
 const EXPIRY_INTERVAL_MS = 60 * 60 * 1000;
 const REMINDER_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -39,6 +40,7 @@ function startPaymentWorkflowScheduler() {
   setTimeout(async () => {
     try {
       await bookingService.processExpiry();
+      await plotSalesEngine.reservationService.processExpiredReservations();
       await runReservationReminders();
     } catch (error) {
       console.warn('[scheduler] Initial payment workflow run failed:', error.message);
@@ -48,6 +50,7 @@ function startPaymentWorkflowScheduler() {
   setInterval(async () => {
     try {
       await bookingService.processExpiry();
+      await plotSalesEngine.reservationService.processExpiredReservations();
     } catch (error) {
       console.warn('[scheduler] Reservation expiry job failed:', error.message);
     }
@@ -56,8 +59,10 @@ function startPaymentWorkflowScheduler() {
   setInterval(async () => {
     try {
       await runReservationReminders();
+      const financeModuleService = require('../services/financeModuleService');
+      await financeModuleService.runReminders();
     } catch (error) {
-      console.warn('[scheduler] Reservation reminder job failed:', error.message);
+      console.warn('[scheduler] Reservation/finance reminder job failed:', error.message);
     }
   }, REMINDER_INTERVAL_MS);
 

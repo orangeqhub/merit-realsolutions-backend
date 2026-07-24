@@ -150,7 +150,23 @@ module.exports = (sequelize, DataTypes) => {
 
     },
 
-    paidAt: DataTypes.DATE
+    metadata: {
+
+      type: DataTypes.JSONB,
+
+      allowNull: false,
+
+      defaultValue: {}
+
+    },
+
+    receiptType: DataTypes.STRING(32),
+
+    paidAt: DataTypes.DATE,
+
+    deletedAt: DataTypes.DATE,
+
+    deletedByUserId: DataTypes.INTEGER,
 
   }, {
 
@@ -158,7 +174,11 @@ module.exports = (sequelize, DataTypes) => {
 
     modelName: 'Payment',
 
-    tableName: 'Payments'
+    tableName: 'Payments',
+
+    paranoid: true,
+
+    deletedAt: 'deletedAt',
 
   });
 

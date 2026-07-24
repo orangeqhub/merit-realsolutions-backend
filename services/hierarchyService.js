@@ -71,7 +71,7 @@ class HierarchyService {
     const visibleRoles = VISIBLE_ROLES[actor.role] || [];
     const descendantIds = await this.getDescendantIds(actor.id, visibleRoles);
 
-    if (actor.role === ROLES.AREA_BUSINESS_EXECUTIVE) {
+    if (actor.role === ROLES.AREA_BUSINESS_EXECUTIVE || actor.role === ROLES.CHANNEL_AGENT) {
       const ownCustomers = await User.findAll({
         where: { createdBy: actor.id, role: ROLES.CUSTOMER },
         attributes: ['id'],
@@ -128,7 +128,7 @@ class HierarchyService {
     if (!actor) return [];
     if (actor.role === ROLES.ADMIN) return null;
 
-    if (actor.role === ROLES.AREA_BUSINESS_EXECUTIVE) {
+    if (actor.role === ROLES.AREA_BUSINESS_EXECUTIVE || actor.role === ROLES.CHANNEL_AGENT) {
       return [actor.id];
     }
 

@@ -16,6 +16,11 @@ const userRoutes = require('./users');
 const dashboardRoutes = require('./dashboard');
 const financialReportsRoutes = require('./financialReports');
 const websiteContentRoutes = require('./websiteContent');
+const plotInventoryRoutes = require('./plotInventory');
+const plotSalesRoutes = require('./plotSales');
+const ventureRoutes = require('./ventures');
+const agentRoutes = require('./agents');
+const financeRoutes = require('./finance');
 
 router.use('/properties', propertyRoutes);
 router.use('/property-catalog', propertyCatalogRoutes);
@@ -31,5 +36,10 @@ router.use('/users', userRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/financial-reports', financialReportsRoutes);
 router.use('/website-content', websiteContentRoutes);
+router.use('/plot-inventory', plotInventoryRoutes);
+router.use('/plot-sales', plotSalesRoutes);
+router.use('/ventures', ventureRoutes);
+router.use('/agents', agentRoutes);
+router.use('/finance', financeRoutes);
 
 module.exports = router;

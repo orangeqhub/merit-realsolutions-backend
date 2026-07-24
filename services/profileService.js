@@ -13,6 +13,8 @@ const PROFILE_ATTRIBUTES = [
   'role', 'status', 'managerId', 'createdBy', 'areaId', 'profilePhoto',
   'address', 'houseNumber', 'street', 'locality', 'city', 'district', 'state', 'country', 'pincode',
   'gender', 'dateOfBirth', 'occupation', 'bio', 'emergencyContact',
+  'aadhaarNumber', 'panNumber', 'agencyName', 'gstNumber', 'reraNumber',
+  'bankAccountNumber', 'bankIfsc', 'bankName', 'bankAccountHolder',
   'mustChangePassword', 'isFirstLogin', 'passwordChangedAt', 'lastLoginAt',
   'createdAt', 'updatedAt', 'createdByRole',
 ];
@@ -21,6 +23,8 @@ const EDITABLE_FIELDS = [
   'name', 'email', 'mobile', 'alternateMobile', 'gender', 'dateOfBirth', 'occupation',
   'address', 'houseNumber', 'street', 'locality', 'city', 'district', 'state', 'country', 'pincode',
   'emergencyContact', 'bio',
+  'aadhaarNumber', 'panNumber', 'agencyName', 'gstNumber', 'reraNumber',
+  'bankAccountNumber', 'bankIfsc', 'bankName', 'bankAccountHolder',
 ];
 
 const CREATOR_INCLUDE = {

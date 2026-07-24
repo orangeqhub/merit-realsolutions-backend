@@ -21,6 +21,15 @@ const updateProfileRules = [
   body('state').optional({ values: 'falsy' }).isString(),
   body('country').optional({ values: 'falsy' }).isString(),
   body('address').optional({ values: 'falsy' }).isString(),
+  body('aadhaarNumber').optional({ values: 'falsy' }).isString(),
+  body('panNumber').optional({ values: 'falsy' }).isString(),
+  body('agencyName').optional({ values: 'falsy' }).isString(),
+  body('gstNumber').optional({ values: 'falsy' }).isString(),
+  body('reraNumber').optional({ values: 'falsy' }).isString(),
+  body('bankAccountNumber').optional({ values: 'falsy' }).isString(),
+  body('bankIfsc').optional({ values: 'falsy' }).isString(),
+  body('bankName').optional({ values: 'falsy' }).isString(),
+  body('bankAccountHolder').optional({ values: 'falsy' }).isString(),
 ];
 
 module.exports = { updateProfileRules };

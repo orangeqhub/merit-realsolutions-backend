@@ -2,7 +2,9 @@
 
 const { Model } = require('sequelize');
 
-const DOCUMENT_TYPES = ['SALE_AGREEMENT', 'REGISTRATION', 'RECEIPT', 'TAX', 'LEGAL', 'NOC'];
+const { FINANCE_DOCUMENT_TYPES } = require('../constants/finance');
+
+const DOCUMENT_TYPES = FINANCE_DOCUMENT_TYPES;
 
 module.exports = (sequelize, DataTypes) => {
   class SaleLegalDocument extends Model {
@@ -11,6 +13,10 @@ module.exports = (sequelize, DataTypes) => {
       SaleLegalDocument.belongsTo(models.Booking, { foreignKey: 'bookingId', as: 'booking' });
       SaleLegalDocument.belongsTo(models.User, { foreignKey: 'customerUserId', as: 'customer' });
       SaleLegalDocument.belongsTo(models.User, { foreignKey: 'uploadedByUserId', as: 'uploadedBy' });
+      SaleLegalDocument.belongsTo(models.SaleLegalDocument, {
+        foreignKey: 'previousDocumentId',
+        as: 'previousVersion',
+      });
     }
   }
 
@@ -26,12 +32,17 @@ module.exports = (sequelize, DataTypes) => {
     title: { type: DataTypes.STRING, allowNull: false },
     fileUrl: { type: DataTypes.STRING, allowNull: false },
     fileName: DataTypes.STRING,
+    version: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1 },
+    previousDocumentId: DataTypes.INTEGER,
     visibleToCustomer: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
     uploadedByUserId: DataTypes.INTEGER,
+    deletedAt: DataTypes.DATE,
   }, {
     sequelize,
     modelName: 'SaleLegalDocument',
     tableName: 'sale_legal_documents',
+    paranoid: true,
+    deletedAt: 'deletedAt',
   });
 
   return SaleLegalDocument;

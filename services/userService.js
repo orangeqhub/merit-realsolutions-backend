@@ -251,7 +251,7 @@ class UserService {
       let employeeCode = null;
       let username = payload.username;
 
-      if (EMPLOYEE_ROLES.includes(role)) {
+      if (EMPLOYEE_ROLES.includes(role) || role === ROLES.CHANNEL_AGENT) {
         employeeCode = await this.generateEmployeeCode(role, tx);
         plainPassword = plainPassword || this.generateTempPassword();
         mustChangePassword = true;
@@ -285,6 +285,20 @@ class UserService {
         createdByRole: payload.createdByRole || actor.role,
       } : {};
 
+      const agentFields = role === ROLES.CHANNEL_AGENT ? {
+        agencyName: payload.agencyName || null,
+        gstNumber: payload.gstNumber || null,
+        panNumber: payload.panNumber || null,
+        aadhaarNumber: payload.aadhaarNumber || null,
+        reraNumber: payload.reraNumber || null,
+        bankAccountNumber: payload.bankAccountNumber || null,
+        bankIfsc: payload.bankIfsc || null,
+        bankName: payload.bankName || null,
+        bankAccountHolder: payload.bankAccountHolder || null,
+        customerNotes: payload.customerNotes || payload.notes || null,
+        createdByRole: payload.createdByRole || actor.role,
+      } : {};
+
       const user = await User.create({
         employeeCode,
         name: payload.name,
@@ -303,6 +317,7 @@ class UserService {
         city: payload.city || null,
         state: payload.state || null,
         ...customerFields,
+        ...agentFields,
       }, { transaction: tx });
 
       await tx.commit();
@@ -310,7 +325,7 @@ class UserService {
       await this.sendUserCreatedNotification(user, actor);
 
       const formatted = this.formatUser(user, {
-        credentials: EMPLOYEE_ROLES.includes(role) || role === ROLES.CUSTOMER
+        credentials: EMPLOYEE_ROLES.includes(role) || role === ROLES.CUSTOMER || role === ROLES.CHANNEL_AGENT
           ? {
             employeeCode,
             username,

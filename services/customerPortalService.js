@@ -109,10 +109,31 @@ class CustomerPortalService {
     return new Map(properties.map((property) => [property.id, property.get({ plain: true })]));
   }
 
-  formatBooking(row, propertyMap = new Map()) {
+  async loadPlotsForBookings(bookings) {
+    const plotIds = bookings
+      .filter((row) => row.entityType === 'PLOT')
+      .map((row) => row.entityId)
+      .filter(Boolean);
+    if (!plotIds.length) return new Map();
+
+    const { PlotInventoryPlot } = require('../models');
+    const plots = await PlotInventoryPlot.findAll({
+      where: { id: { [Op.in]: plotIds } },
+      attributes: [
+        'id', 'plotRef', 'plotNumber', 'layoutRef', 'layoutName',
+        'ventureRef', 'ventureName', 'totalPrice', 'status',
+      ],
+    });
+    return new Map(plots.map((plot) => [plot.id, plot.get({ plain: true })]));
+  }
+
+  formatBooking(row, propertyMap = new Map(), plotMap = new Map()) {
     const plain = row.get ? row.get({ plain: true }) : row;
     const property = plain.entityType === 'PROPERTY'
       ? propertyMap.get(plain.entityId) || {}
+      : {};
+    const plot = plain.entityType === 'PLOT'
+      ? plotMap.get(plain.entityId) || {}
       : {};
     const latestPayment = (plain.payments || [])
       .slice()
@@ -121,7 +142,7 @@ class CustomerPortalService {
       .filter((p) => ['APPROVED', 'SUCCESS'].includes(p.status))
       .sort((a, b) => new Date(b.paidAt || b.createdAt) - new Date(a.paidAt || a.createdAt))[0] || null;
     const perms = bookingPermissions(plain.status, latestPayment?.status);
-    const eligibility = buildEligibility(plain, property, plain.payments || []);
+    const eligibility = buildEligibility(plain, property.price ? property : { price: plot.totalPrice }, plain.payments || []);
     const propertyPrice = eligibility.propertyPrice;
     const totalPaid = eligibility.totalPaid;
     const remainingBalance = eligibility.remainingBalance;
@@ -130,20 +151,26 @@ class CustomerPortalService {
     const reservationExpiresAt = plain.reservationExpiresAt || plain.expiresAt || null;
     const daysLeft = daysRemaining(reservationExpiresAt);
     const unifiedPaymentStatus = derivePaymentStatus(plain.payments || [], plain);
+    const propertyTitle = plain.entityType === 'PLOT'
+      ? [plot.ventureName, plot.layoutName, plot.plotNumber ? `Plot ${plot.plotNumber}` : null]
+        .filter(Boolean)
+        .join(' · ') || 'Plot Booking'
+      : (property.propertyTitle || 'Property');
 
     return {
       id: plain.id,
       uuid: plain.uuid,
       bookingNumber: plain.bookingNumber,
       referenceNumber: plain.bookingNumber,
+      entityType: plain.entityType,
       customerId: plain.customerUserId,
       customerName: plain.customerName,
       email: plain.email,
       mobile: plain.mobile,
-      propertyTitle: property.propertyTitle || 'Property',
-      propertyUuid: property.uuid,
-      propertyType: property.propertyType || null,
-      location: property.city || null,
+      propertyTitle,
+      propertyUuid: property.uuid || null,
+      propertyType: property.propertyType || (plain.entityType === 'PLOT' ? 'Plot' : null),
+      location: property.city || plot.ventureName || null,
       date: plain.createdAt,
       visitDate: plain.visitDate,
       amount: formatCurrency(propertyPrice || plain.totalAmount),
@@ -186,6 +213,15 @@ class CustomerPortalService {
       canPay,
       paymentEligibilityReason: eligibility.reason,
       canDelete: false,
+      plot: plain.entityType === 'PLOT' ? {
+        id: plot.id,
+        plotRef: plot.plotRef,
+        plotNumber: plot.plotNumber,
+        layoutRef: plot.layoutRef,
+        layoutName: plot.layoutName,
+        ventureRef: plot.ventureRef,
+        ventureName: plot.ventureName,
+      } : null,
       assignee: plain.assignee ? {
         id: plain.assignee.id,
         name: plain.assignee.name,
@@ -329,13 +365,14 @@ class CustomerPortalService {
       limit,
     });
     const propertyMap = await this.loadPropertiesForBookings(bookings);
-    return bookings.map((booking) => this.formatBooking(booking, propertyMap));
+    const plotMap = await this.loadPlotsForBookings(bookings);
+    return bookings.map((booking) => this.formatBooking(booking, propertyMap, plotMap));
   }
 
   async getDashboard(user) {
     if (!user || user.role !== ROLES.CUSTOMER) throw new Error('CUSTOMER_NOT_FOUND');
 
-    const [bookings, visits, assignment, notificationData, enquiries, wishlistCount] = await Promise.all([
+    const [bookings, visits, assignment, notificationData, enquiries, wishlistCount, plotSummary] = await Promise.all([
       this.fetchBookings(user, 20),
       PartnerMeeting.findAll({
         where: {
@@ -354,6 +391,7 @@ class CustomerPortalService {
       appNotificationService.listNotifications(user, { limit: 20 }),
       propertyEnquiryService.listForCustomer(user, { pageSize: 5 }),
       customerWishlistService.countForCustomer(user),
+      require('./customerPlotPortalService').getDashboardSummary(user).catch(() => null),
     ]);
 
     const profile = await userService.formatUser(user);
@@ -364,12 +402,18 @@ class CustomerPortalService {
       user: profile,
       stats: {
         bookings: bookings.length,
+        plotReservations: plotSummary?.reservedPlots || 0,
+        plotBookings: plotSummary?.bookedPlots || 0,
+        outstandingAmount: plotSummary?.outstandingAmount || 0,
         visits: visits.filter((m) => m.status === 'UPCOMING').length,
         enquiries: enquiries.meta?.total || enquiries.pagination?.total || enquiries.items?.length || 0,
         wishlist: wishlistCount || 0,
         notifications: notificationData.unreadCount || 0,
       },
       bookings,
+      plotReservations: plotSummary?.recentReservations || [],
+      plotBookings: plotSummary?.recentPlotBookings || [],
+      upcomingPayments: plotSummary?.upcomingPayments || [],
       visits: (visits.items || visits).map((m) => (m.propertyTitle ? m : this.formatMeeting(m))),
       enquiries: enquiries.items || [],
       consultant: assignee ? {
@@ -431,7 +475,8 @@ class CustomerPortalService {
     ]);
 
     const propertyMap = await this.loadPropertiesForBookings(rows);
-    let items = rows.map((booking) => this.formatBooking(booking, propertyMap));
+    const plotMap = await this.loadPlotsForBookings(rows);
+    let items = rows.map((booking) => this.formatBooking(booking, propertyMap, plotMap));
 
     if (query.location) {
       const term = String(query.location).toLowerCase();
@@ -470,7 +515,8 @@ class CustomerPortalService {
     const booking = await this.findOwnedBooking(user, bookingKey, true);
     if (!booking) return null;
     const propertyMap = await this.loadPropertiesForBookings([booking]);
-    const formatted = this.formatBooking(booking, propertyMap);
+    const plotMap = await this.loadPlotsForBookings([booking]);
+    const formatted = this.formatBooking(booking, propertyMap, plotMap);
     const plain = booking.get({ plain: true });
     const payments = (plain.payments || []).map((payment) => ({
       id: payment.id,

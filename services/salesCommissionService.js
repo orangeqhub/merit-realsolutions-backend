@@ -82,7 +82,9 @@ class SalesCommissionService {
     if (!COMMISSION_TYPES.includes(commissionType)) throw new Error('INVALID_COMMISSION_TYPE');
 
     const user = await User.findByPk(userId);
-    if (!user || !SALES_ROLES.includes(user.role)) throw new Error('INVALID_SALES_USER');
+    if (!user || ![...SALES_ROLES, ROLES.CHANNEL_AGENT].includes(user.role)) {
+      throw new Error('INVALID_SALES_USER');
+    }
 
     await SalesCommissionConfig.update(
       { isActive: false, effectiveTo: new Date() },

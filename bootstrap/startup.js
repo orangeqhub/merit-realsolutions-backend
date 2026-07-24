@@ -16,6 +16,9 @@ const {
   migrateMeetingManagementTables,
   migrateBusinessAlertCenterTables,
   migrateWebsiteCmsTables,
+  migrateSalesCrmPlotTables,
+  migrateAgentPortalTables,
+  migrateFinanceRegistrationTables,
   cleanupSiteVisitWorkflowEnums,
   ensureDefaultAdmin,
 } = require('./schemaPatches');
@@ -38,6 +41,9 @@ async function bootstrapApplication() {
   await migrateMeetingManagementTables();
   await migrateBusinessAlertCenterTables();
   await migrateWebsiteCmsTables();
+  await migrateSalesCrmPlotTables();
+  await migrateAgentPortalTables();
+  await migrateFinanceRegistrationTables();
   await cleanupSiteVisitWorkflowEnums();
 
   serverState.setStep(4, 'Running migrations');
@@ -56,6 +62,8 @@ async function bootstrapApplication() {
   serverState.setStep(6, 'Seeding reference data');
   const ventureSeed = await ventureCatalogService.seedFromFile();
   console.log(`[startup] Company venture catalog seeded (${ventureSeed.seeded || 0} ventures).`);
+  const ventureReconcile = await ventureCatalogService.reconcileNamesFromInventory();
+  console.log(`[startup] Venture names reconciled from inventory (${ventureReconcile.updated || 0}).`);
 
   await salesAssignmentService.migrateLegacyAssignments();
   console.log('[startup] Sales assignment legacy data migrated.');

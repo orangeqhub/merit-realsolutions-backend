@@ -17,6 +17,14 @@ module.exports = (sequelize, DataTypes) => {
         foreignKey: 'bookingId',
         as: 'payments'
       });
+      Booking.hasMany(models.BookingInstallment, {
+        foreignKey: 'bookingId',
+        as: 'installments',
+      });
+      Booking.hasOne(models.PlotRegistration, {
+        foreignKey: 'bookingId',
+        as: 'registration',
+      });
     }
   }
 
@@ -74,6 +82,26 @@ module.exports = (sequelize, DataTypes) => {
       defaultValue: 0
     },
     otherCharges: {
+      type: DataTypes.DECIMAL(15, 2),
+      allowNull: false,
+      defaultValue: 0
+    },
+    discountAmount: {
+      type: DataTypes.DECIMAL(15, 2),
+      allowNull: false,
+      defaultValue: 0
+    },
+    lateFeeAmount: {
+      type: DataTypes.DECIMAL(15, 2),
+      allowNull: false,
+      defaultValue: 0
+    },
+    registrationCharges: {
+      type: DataTypes.DECIMAL(15, 2),
+      allowNull: false,
+      defaultValue: 0
+    },
+    stampDuty: {
       type: DataTypes.DECIMAL(15, 2),
       allowNull: false,
       defaultValue: 0

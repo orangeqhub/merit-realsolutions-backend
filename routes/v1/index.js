@@ -11,6 +11,7 @@ const salesRoutes = require('../sales');
 const customerRoutes = require('../customer');
 const salesCrmPortalRoutes = require('../salesCrmPortal');
 const customersRoutes = require('../customers');
+const agentRoutes = require('../agent');
 const authRoutes = require('../auth');
 const notificationsPortalRoutes = require('../notificationsPortal');
 
@@ -22,6 +23,7 @@ router.use('/sales/crm', salesCrmPortalRoutes);
 router.use('/sales', salesRoutes);
 router.use('/customer', customerRoutes);
 router.use('/customers', customersRoutes);
+router.use('/agent', agentRoutes);
 router.use('/auth', authRoutes);
 router.use('/notifications', notificationsPortalRoutes);
 

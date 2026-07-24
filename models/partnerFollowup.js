@@ -15,6 +15,7 @@ module.exports = (sequelize, DataTypes) => {
     followUpDate: { type: DataTypes.DATEONLY, allowNull: false },
     followUpTime: DataTypes.STRING,
     notes: DataTypes.TEXT,
+    channel: { type: DataTypes.STRING, allowNull: true, defaultValue: 'CALL' },
     status: { type: DataTypes.ENUM(...FOLLOWUP_STATUSES), allowNull: false, defaultValue: 'PENDING' },
     reminderAt: DataTypes.DATE,
     createdBy: DataTypes.INTEGER,

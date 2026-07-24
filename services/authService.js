@@ -75,11 +75,24 @@ class AuthService {
       if (SALES_ROLES.some((role) => allowedRoles.includes(role)) && user.role === ROLES.CUSTOMER) {
         throw new Error('USE_CUSTOMER_PORTAL');
       }
+      if (allowedRoles.includes(ROLES.CHANNEL_AGENT) && (SALES_ROLES.includes(user.role) || user.role === ROLES.CUSTOMER)) {
+        throw new Error(user.role === ROLES.CUSTOMER ? 'USE_CUSTOMER_PORTAL' : 'USE_SALES_PORTAL');
+      }
+      if ((allowedRoles.includes(ROLES.CUSTOMER) || SALES_ROLES.some((role) => allowedRoles.includes(role)))
+        && user.role === ROLES.CHANNEL_AGENT) {
+        throw new Error('USE_AGENT_PORTAL');
+      }
       throw new Error('INVALID_CREDENTIALS');
     }
 
     if (['INACTIVE', 'SUSPENDED'].includes(user.status)) {
       throw new Error('ACCOUNT_INACTIVE');
+    }
+    if (user.status === 'PENDING') {
+      throw new Error('ACCOUNT_PENDING_APPROVAL');
+    }
+    if (user.status === 'LOCKED') {
+      throw new Error('ACCOUNT_LOCKED');
     }
 
     const isMatch = await user.checkPassword(password);
