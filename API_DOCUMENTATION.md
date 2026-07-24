@@ -280,7 +280,7 @@ npm run dev
 | NODE_ENV | development | Environment |
 | JWT_SECRET | — | JWT signing secret |
 | DB_HOST | localhost | PostgreSQL host |
-| DB_PORT | 5433 | PostgreSQL port |
+| DB_PORT | 5432 | PostgreSQL port |
 | DB_USER | postgres | Database user |
 | DB_PASSWORD | — | Database password |
 | DB_NAME | meritrealsolutions_db | Database name |
