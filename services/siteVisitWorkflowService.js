@@ -557,6 +557,10 @@ class SiteVisitWorkflowService {
     if (!record) throw new Error('SITE_VISIT_NOT_FOUND');
     await siteVisitAccessService.assertCanManage(actor, record);
 
+    const vehiclePreference = payload.vehiclePreference === 'SELF' ? 'SELF' : 'COMPANY';
+    if (vehiclePreference === 'SELF' && payload.selfArrangementConfirmed !== true) {
+      throw new Error('SELF_ARRANGEMENT_CONFIRMATION_REQUIRED');
+    }
     const vehicleRequest = await SiteVisitVehicleRequest.create({
       siteVisitRequestId: record.id,
       visitDate: payload.visitDate,
@@ -567,9 +571,21 @@ class SiteVisitWorkflowService {
       numberOfVisitors: payload.numberOfVisitors || 1,
       specialInstructions: payload.specialInstructions,
       remarks: payload.remarks,
+      vehiclePreference,
+      selfArrangementConfirmed: vehiclePreference === 'SELF',
+      expectedArrivalTime: payload.expectedArrivalTime || null,
       requestedByUserId: actor.id,
-      status: 'PENDING',
+      status: vehiclePreference === 'SELF' ? 'CUSTOMER_CONFIRMED' : 'PENDING',
     });
+
+    await record.update({ vehiclePreference, transportStatus: vehiclePreference === 'SELF' ? 'CUSTOMER_CONFIRMED' : 'REQUESTED' });
+
+    if (vehiclePreference === 'SELF') {
+      await this.recordStatus(record, 'SELF_SELECTED', actor, 'Customer selected self-arranged transport.');
+      await this.recordTimelineEvent(record, actor, 'SELF_VEHICLE_SELECTED', 'Self Vehicle Selected', 'Customer confirmed self-arranged transport.', { expectedArrivalTime: payload.expectedArrivalTime || null });
+      await this.notifySiteVisitStakeholders({ eventType: 'SELF_VEHICLE_SELECTED', request: record, actor, title: 'Self Vehicle Confirmed', message: `${record.customerName} will travel to the site independently.`, salesMessage: 'Customer has arranged self vehicle.', customerMessage: 'Your self-arranged site visit transport is confirmed.', notifyAssignee: true, notifyAdmin: true });
+      return this.getByKey(record.id, actor);
+    }
 
     await this.recordStatus(record, 'VEHICLE_REQUESTED', actor, 'Vehicle arrangement requested.');
     await appNotificationService.notifyAdmins({
@@ -735,6 +751,14 @@ class SiteVisitWorkflowService {
     if (!record) throw new Error('SITE_VISIT_NOT_FOUND');
     await siteVisitAccessService.assertCanManage(actor, record);
     await this.recordStatus(record, status, actor, notes);
+    if (record.vehiclePreference === 'SELF' && ['JOURNEY_STARTED', 'ARRIVED', 'COMPLETED', 'CANCELLED'].includes(status)) {
+      await record.update({ transportStatus: status });
+      const title = status === 'JOURNEY_STARTED' ? 'Self Vehicle Journey Started' : status === 'ARRIVED' ? 'Customer Arrived at Site' : `Self Vehicle ${status}`;
+      await this.recordTimelineEvent(record, actor, status, title, notes || title);
+      if (status === 'JOURNEY_STARTED') {
+        await this.notifySiteVisitStakeholders({ eventType: 'SELF_VEHICLE_JOURNEY_STARTED', request: record, actor, title, message: `${record.customerName} is travelling by self vehicle.`, salesMessage: 'Customer is travelling by self vehicle.', notifyAdmin: true, notifyAssignee: true });
+      }
+    }
     if (notes) await this.addNote(record.id, actor, notes, 'STATUS');
 
     if (status === 'REJECTED') {
@@ -860,7 +884,7 @@ class SiteVisitWorkflowService {
     }
 
     const rows = await SiteVisitVehicleRequest.findAll({
-      where: { status: 'PENDING' },
+      where: { status: { [Op.in]: ['PENDING', 'CUSTOMER_CONFIRMED'] } },
       include: [includeSiteVisit, { model: User, as: 'requester', attributes: USER_ATTRS }],
       order: [['createdAt', 'DESC']],
     });
@@ -882,6 +906,8 @@ class SiteVisitWorkflowService {
           pickupAddress: plain.pickupAddress,
           destination: plain.propertyLocation,
           remarks: plain.remarks,
+          vehiclePreference: plain.vehiclePreference || 'COMPANY',
+          expectedArrivalTime: plain.expectedArrivalTime || null,
           requestedBy: plain.requester?.name,
           createdAt: plain.createdAt,
         };

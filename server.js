@@ -20,9 +20,19 @@ async function startServer() {
     );
   } catch (error) {
     serverState.markFailed(error);
-    console.error('Startup failed. Exiting process.');
-    process.exit(1);
+    console.error('[startup] Bootstrap failed. HTTP server remains up so /api/health can report status.');
+    console.error('[startup] Fix the database/schema issue and restart the process.');
+    // Do not process.exit — keep /health and /api/health available for operators and the frontend banner.
   }
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (error) => {
+  console.error('[process] Uncaught exception:', error);
+  serverState.markFailed(error);
+});
 
 startServer();

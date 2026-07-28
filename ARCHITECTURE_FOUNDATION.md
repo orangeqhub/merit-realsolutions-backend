@@ -26,7 +26,7 @@ No business logic or IDEA-specific modules were copied.
 ## Independence
 
 - Separate project: `meritrealsolutions-backend/`
-- Separate database: `meritrealsolutions_db`
+- Separate database: `meritrealsolutions_test`
 - Separate User model with ERP roles (not IDEA Admin model)
 - No IDEA business entities (members, chapters, events, etc.)
 

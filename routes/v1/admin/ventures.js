@@ -5,7 +5,7 @@ const router = express.Router();
 const authMiddleware = require('../../../middleware/auth');
 const authorizeRoles = require('../../../middleware/authorize');
 const ventureCatalogController = require('../../../controllers/ventureCatalogController');
-const { ventureMediaUpload, toPublicPath } = require('../../../utils/ventureUpload');
+const { ventureMediaUpload, toPublicPath, formatUploadError } = require('../../../utils/ventureUpload');
 
 router.get(
   '/',
@@ -21,7 +21,11 @@ router.post(
   (req, res) => {
     ventureMediaUpload(req, res, (error) => {
       if (error) {
-        return res.status(400).json({ success: false, message: error.message });
+        return res.status(400).json({
+          success: false,
+          message: formatUploadError(error),
+          errors: [{ field: 'file', message: formatUploadError(error) }],
+        });
       }
       if (!req.file) {
         return res.status(400).json({ success: false, message: 'No file uploaded.' });
@@ -39,6 +43,13 @@ router.post(
       });
     });
   }
+);
+
+router.post(
+  '/reconcile',
+  authMiddleware,
+  authorizeRoles('ADMIN'),
+  ventureCatalogController.reconcileAdmin
 );
 
 router.post(

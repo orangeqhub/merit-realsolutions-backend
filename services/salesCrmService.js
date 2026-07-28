@@ -111,12 +111,21 @@ class SalesCrmService {
   }
 
   async createCustomer(payload, actor) {
-    return userService.createUser({
+    const created = await userService.createUser({
       ...payload,
       role: ROLES.CUSTOMER,
       createdByRole: actor.role,
       customerNotes: payload.notes || payload.customerNotes || null,
     }, actor);
+
+    const legacyCustomerFacade = require('./customer/legacyCustomerFacade');
+    await legacyCustomerFacade.afterLegacyCustomerCreated(created, {
+      actorUserId: actor.id,
+      customerType: payload.customerType || 'BUYER',
+      notes: payload.notes || payload.customerNotes || null,
+    });
+
+    return created;
   }
 
   async listCustomers(query = {}, actor = null) {

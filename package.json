@@ -13,7 +13,8 @@
     "migrate:undo:all": "npx sequelize-cli db:migrate:undo:all",
     "seed": "npx sequelize-cli db:seed:all",
     "seed:undo:all": "npx sequelize-cli db:seed:undo:all",
-    "marketplace:restore": "node -e \"require('dotenv').config(); require('./bootstrap/ensureMarketplaceInventory').ensureMarketplaceInventory().then(r=>{console.log(r); process.exit(0);}).catch(e=>{console.error(e); process.exit(1);})\""
+    "marketplace:restore": "node -e \"require('dotenv').config(); require('./bootstrap/ensureMarketplaceInventory').ensureMarketplaceInventory().then(r=>{console.log(r); process.exit(0);}).catch(e=>{console.error(e); process.exit(1);})\"",
+    "db:clear-ventures": "node scripts/clear-venture-inventory.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

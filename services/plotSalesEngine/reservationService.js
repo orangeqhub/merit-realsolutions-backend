@@ -1,45 +1,46 @@
 'use strict';
 
-const { Op } = require('sequelize');
-const { sequelize, PlotReservation } = require('../../models');
+/**
+ * Legacy Reservation Service facade (Booking Module M5).
+ *
+ * Preserves public method signatures for portals / Sales CRM / schedulers.
+ * Canonical lifecycle logic lives in services/booking/reservationEngine.
+ */
+
+const { PlotReservation } = require('../../models');
 const plotLifecycleService = require('./plotLifecycleService');
 const timelineService = require('./timelineService');
 const notificationService = require('./notificationService');
 const userService = require('../userService');
-const {
-  PLOT_STATUS,
-  RESERVATION_STATUS,
-  DEFAULT_RESERVATION_DAYS,
-  TIMELINE_EVENTS,
-} = require('./constants');
+const reservationEngine = require('../booking/reservationEngine');
+const { RESERVATION_STATUS, TIMELINE_EVENTS } = require('./constants');
 
 function roundMoney(value) {
   return Number(Number(value || 0).toFixed(2));
 }
 
-function addDays(date, days) {
-  const next = new Date(date);
-  next.setDate(next.getDate() + Number(days || DEFAULT_RESERVATION_DAYS));
-  return next;
+/**
+ * Dual-write APPROVED on legacy `status` after engine activation so CRM/portals
+ * that still filter/convert on APPROVED keep working. Engine status stays ACTIVE.
+ */
+async function applyLegacyApprovedMarker(reservation, actorUserId = null, transaction = null) {
+  if (!reservation) return reservation;
+  const plain = reservation.get ? reservation.get({ plain: true }) : reservation;
+  if (plain.reservationStatus === 'ACTIVE' && plain.status !== RESERVATION_STATUS.APPROVED) {
+    await reservation.update({
+      status: RESERVATION_STATUS.APPROVED,
+      approvedBy: plain.approvedBy || actorUserId || null,
+      approvedAt: plain.approvedAt || new Date(),
+    }, { transaction: transaction || undefined });
+    await reservation.reload({ transaction: transaction || undefined });
+  }
+  return reservation;
 }
 
 class ReservationService {
-  async generateReservationNumber(transaction) {
-    const year = new Date().getFullYear();
-    const prefix = `RSV-${year}`;
-    const last = await PlotReservation.findOne({
-      where: { reservationNumber: { [Op.like]: `${prefix}%` } },
-      order: [['id', 'DESC']],
-      transaction,
-    });
-
-    let next = 1;
-    if (last?.reservationNumber) {
-      const parsed = parseInt(String(last.reservationNumber).slice(-6), 10);
-      if (!Number.isNaN(parsed)) next = parsed + 1;
-    }
-
-    return `${prefix}${String(next).padStart(6, '0')}`;
+  /** Canonical engine — used by M5 verification. */
+  get engine() {
+    return reservationEngine;
   }
 
   mapToClient(record) {
@@ -65,6 +66,7 @@ class ReservationService {
       customerUserId: plain.customerUserId,
       bookingId: plain.bookingId,
       status: plain.status,
+      reservationStatus: plain.reservationStatus || null,
       source: plain.source,
       approvedAt: plain.approvedAt,
       metadata: plain.metadata || {},
@@ -88,6 +90,9 @@ class ReservationService {
       source = 'WEBSITE',
       autoApprove = false,
       metadata = {},
+      holdDays,
+      graceDays,
+      transaction: externalTx = null,
     } = payload;
 
     if (!customerName?.trim()) {
@@ -103,143 +108,92 @@ class ReservationService {
       throw error;
     }
 
-    const transaction = await sequelize.transaction();
-
+    let reservation;
     try {
-      const plot = plotId
-        ? await plotLifecycleService.findPlotById(plotId, transaction)
-        : await plotLifecycleService.findPlotByRef(plotRef, transaction);
-
-      plotLifecycleService.assertAvailable(plot);
-
-      const activeReservation = await PlotReservation.findOne({
-        where: {
-          plotId: plot.id,
-          status: {
-            [Op.in]: [
-              RESERVATION_STATUS.PENDING_APPROVAL,
-              RESERVATION_STATUS.ACTIVE,
-              RESERVATION_STATUS.APPROVED,
-            ],
-          },
-        },
-        transaction,
-      });
-
-      if (activeReservation) {
-        const error = new Error('Plot already has an active reservation');
-        error.status = 409;
-        error.code = 'ACTIVE_RESERVATION_EXISTS';
-        throw error;
-      }
-
-      const reservationNumber = await this.generateReservationNumber(transaction);
-      const startDate = reservationDate || new Date().toISOString().split('T')[0];
-      const expiresAt = expiryDate ? new Date(expiryDate) : addDays(new Date(), DEFAULT_RESERVATION_DAYS);
-
-      const reservation = await PlotReservation.create(
+      reservation = await reservationEngine.createReservation(
         {
-          reservationNumber,
-          plotId: plot.id,
-          plotRef: plot.plotRef,
-          plotNumber: plot.plotNumber,
-          layoutRef: plot.layoutRef,
-          layoutName: plot.layoutName,
-          ventureRef: plot.ventureRef,
-          ventureName: plot.ventureName,
-          customerName: customerName.trim(),
+          plotRef,
+          plotId,
+          customerName,
           mobile: normalizedMobile,
-          email: email?.trim() || null,
-          tokenAmount: roundMoney(tokenAmount),
-          reservationDate: startDate,
-          expiryDate: expiresAt,
+          email,
+          tokenAmount,
+          reservationDate,
+          expiryDate,
           assigneeUserId,
           customerUserId: customerUserId || actorUser?.id || null,
-          status: autoApprove ? RESERVATION_STATUS.APPROVED : RESERVATION_STATUS.PENDING_APPROVAL,
           source,
-          createdBy: actorUser?.id || null,
-          approvedBy: autoApprove ? actorUser?.id || null : null,
-          approvedAt: autoApprove ? new Date() : null,
-          metadata,
+          autoApprove,
+          autoActivate: autoApprove,
+          metadata: {
+            ...(metadata && typeof metadata === 'object' ? metadata : {}),
+            legacyFacade: 'plotSalesEngine.reservationService',
+          },
+          holdDays,
+          graceDays,
         },
-        { transaction }
+        {
+          actorUserId: actorUser?.id || null,
+          transaction: externalTx || null,
+        }
       );
+    } catch (error) {
+      if (error && error.status == null && error.code === 'ACTIVE_RESERVATION_EXISTS') {
+        error.status = 409;
+      }
+      throw error;
+    }
 
-      await plotLifecycleService.updatePlotStatus({
-        plotId: plot.id,
-        toStatus: PLOT_STATUS.RESERVED,
-        transaction,
-        reservationId: reservation.id,
-        actorUserId: actorUser?.id || null,
-        reason: 'Reservation created',
-        activeReservationId: reservation.id,
-      });
+    if (autoApprove) {
+      reservation = await applyLegacyApprovedMarker(
+        reservation,
+        actorUser?.id || null,
+        externalTx || null
+      );
+    }
 
-      await timelineService.record({
-        plotId: plot.id,
-        plotRef: plot.plotRef,
-        eventType: TIMELINE_EVENTS.RESERVATION_CREATED,
-        title: 'Plot Reserved',
-        description: `${customerName} reserved plot ${plot.plotNumber}.`,
-        reservationId: reservation.id,
-        actorUserId: actorUser?.id || null,
-        metadata: { reservationNumber: reservation.reservationNumber, tokenAmount: reservation.tokenAmount },
-        transaction,
-      });
-
-      await transaction.commit();
-
-      const full = await PlotReservation.findByPk(reservation.id);
-      const updatedPlot = await plotLifecycleService.findPlotById(plot.id);
-
+    // Notifications only after an owning transaction has committed (or none supplied).
+    if (!externalTx) {
+      const plot = await plotLifecycleService.findPlotById(reservation.plotId).catch(() => null);
       try {
         await notificationService.reservationCreated({
-          reservation: full,
-          plot: updatedPlot,
+          reservation,
+          plot,
           actorUserId: actorUser?.id || null,
         });
       } catch {
         // Non-blocking
       }
-
-      return this.mapToClient(full);
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
     }
+
+    return this.mapToClient(reservation);
   }
 
   async approveReservation(reservationId, actorUser) {
-    const reservation = await PlotReservation.findByPk(reservationId);
-    if (!reservation) {
-      const error = new Error('Reservation not found');
-      error.status = 404;
-      throw error;
-    }
-
-    if (![RESERVATION_STATUS.PENDING_APPROVAL, RESERVATION_STATUS.ACTIVE].includes(reservation.status)) {
-      const error = new Error('Reservation cannot be approved in current status');
-      error.status = 409;
-      throw error;
-    }
-
-    await reservation.update({
-      status: RESERVATION_STATUS.APPROVED,
-      approvedBy: actorUser?.id || null,
-      approvedAt: new Date(),
-    });
-
-    const plot = await plotLifecycleService.findPlotById(reservation.plotId);
-
-    await timelineService.record({
-      plotId: plot.id,
-      plotRef: plot.plotRef,
-      eventType: TIMELINE_EVENTS.RESERVATION_APPROVED,
-      title: 'Reservation Approved',
-      description: `Reservation ${reservation.reservationNumber} approved.`,
-      reservationId: reservation.id,
+    let reservation = await reservationEngine.activateReservation(reservationId, {
       actorUserId: actorUser?.id || null,
+      reason: 'Reservation approved',
     });
+
+    reservation = await applyLegacyApprovedMarker(reservation, actorUser?.id || null);
+
+    const plot = await plotLifecycleService.findPlotById(reservation.plotId).catch(() => null);
+
+    if (plot) {
+      try {
+        await timelineService.record({
+          plotId: plot.id,
+          plotRef: plot.plotRef,
+          eventType: TIMELINE_EVENTS.RESERVATION_APPROVED,
+          title: 'Reservation Approved',
+          description: `Reservation ${reservation.reservationNumber} approved.`,
+          reservationId: reservation.id,
+          actorUserId: actorUser?.id || null,
+        });
+      } catch {
+        // Non-blocking BC timeline event
+      }
+    }
 
     try {
       await notificationService.reservationApproved({ reservation, plot });
@@ -251,155 +205,51 @@ class ReservationService {
   }
 
   async cancelReservation(reservationId, actorUser, reason = 'Cancelled') {
-    const transaction = await sequelize.transaction();
-
-    try {
-      const reservation = await PlotReservation.findByPk(reservationId, { transaction });
-      if (!reservation) {
-        const error = new Error('Reservation not found');
-        error.status = 404;
-        throw error;
-      }
-
-      if ([RESERVATION_STATUS.CONVERTED, RESERVATION_STATUS.EXPIRED, RESERVATION_STATUS.CANCELLED].includes(reservation.status)) {
-        const error = new Error('Reservation cannot be cancelled');
-        error.status = 409;
-        throw error;
-      }
-
-      await reservation.update({ status: RESERVATION_STATUS.CANCELLED }, { transaction });
-
-      const plot = await plotLifecycleService.findPlotById(reservation.plotId, transaction);
-
-      if (plot.status === PLOT_STATUS.RESERVED && plot.activeReservationId === reservation.id) {
-        await plotLifecycleService.updatePlotStatus({
-          plotId: plot.id,
-          toStatus: PLOT_STATUS.AVAILABLE,
-          transaction,
-          reservationId: reservation.id,
-          bookingId: null,
-          actorUserId: actorUser?.id || null,
-          reason,
-          activeReservationId: null,
-        });
-      }
-
-      await timelineService.record({
-        plotId: plot.id,
-        plotRef: plot.plotRef,
-        eventType: TIMELINE_EVENTS.RESERVATION_CANCELLED,
-        title: 'Reservation Cancelled',
-        description: reason,
-        reservationId: reservation.id,
-        actorUserId: actorUser?.id || null,
-        transaction,
-      });
-
-      await transaction.commit();
-      return this.mapToClient(reservation);
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
-    }
+    const reservation = await reservationEngine.cancelReservation(reservationId, {
+      actorUserId: actorUser?.id || null,
+      reason: reason || 'Cancelled',
+    });
+    return this.mapToClient(reservation);
   }
 
   async extendReservation(reservationId, { days = 7, expiryDate } = {}, actorUser = null) {
-    const reservation = await PlotReservation.findByPk(reservationId);
-    if (!reservation) {
-      const error = new Error('Reservation not found');
-      error.status = 404;
-      throw error;
-    }
-
-    if ([RESERVATION_STATUS.CONVERTED, RESERVATION_STATUS.EXPIRED, RESERVATION_STATUS.CANCELLED].includes(reservation.status)) {
-      const error = new Error('Reservation cannot be extended in current status');
-      error.status = 409;
-      throw error;
-    }
-
-    const nextExpiry = expiryDate
-      ? new Date(expiryDate)
-      : addDays(reservation.expiryDate || new Date(), days);
-
-    await reservation.update({
-      expiryDate: nextExpiry,
-      metadata: {
-        ...(reservation.metadata || {}),
-        extendedAt: new Date().toISOString(),
-        extendedBy: actorUser?.id || null,
-        extensionDays: days,
-      },
-    });
-
-    const plot = await plotLifecycleService.findPlotById(reservation.plotId);
-    await timelineService.record({
-      plotId: plot.id,
-      plotRef: plot.plotRef,
-      eventType: TIMELINE_EVENTS.STATUS_CHANGED,
-      title: 'Reservation Extended',
-      description: `Reservation ${reservation.reservationNumber} extended until ${nextExpiry.toISOString().slice(0, 10)}.`,
-      reservationId: reservation.id,
-      actorUserId: actorUser?.id || null,
-    });
-
+    const reservation = await reservationEngine.extendReservation(
+      reservationId,
+      { days, expiryDate },
+      {
+        actorUserId: actorUser?.id || null,
+        reason: 'Reservation extended',
+      }
+    );
     return this.mapToClient(reservation);
   }
 
   async processExpiredReservations(now = new Date()) {
-    const expired = await PlotReservation.findAll({
-      where: {
-        status: {
-          [Op.in]: [
-            RESERVATION_STATUS.PENDING_APPROVAL,
-            RESERVATION_STATUS.ACTIVE,
-            RESERVATION_STATUS.APPROVED,
-          ],
-        },
-        expiryDate: { [Op.lt]: now },
-      },
+    const engineResults = await reservationEngine.processDueReservations(now, {
+      actorUserId: null,
     });
 
     const results = [];
-
-    for (const reservation of expired) {
-      const transaction = await sequelize.transaction();
-      try {
-        await reservation.update({ status: RESERVATION_STATUS.EXPIRED }, { transaction });
-        const plot = await plotLifecycleService.findPlotById(reservation.plotId, transaction);
-
-        if (plot.status === PLOT_STATUS.RESERVED && plot.activeReservationId === reservation.id) {
-          await plotLifecycleService.updatePlotStatus({
-            plotId: plot.id,
-            toStatus: PLOT_STATUS.AVAILABLE,
-            transaction,
-            reservationId: reservation.id,
-            actorUserId: null,
-            reason: 'Reservation expired',
-            activeReservationId: null,
-          });
-        }
-
-        await timelineService.record({
-          plotId: plot.id,
-          plotRef: plot.plotRef,
-          eventType: TIMELINE_EVENTS.RESERVATION_EXPIRED,
-          title: 'Reservation Expired',
-          description: `Reservation ${reservation.reservationNumber} expired after ${DEFAULT_RESERVATION_DAYS} days.`,
-          reservationId: reservation.id,
-          transaction,
-        });
-
-        await transaction.commit();
-        results.push({ reservationId: reservation.id, status: 'EXPIRED' });
-
+    for (const item of engineResults) {
+      if (item.action === 'EXPIRED') {
+        results.push({ reservationId: item.id, status: 'EXPIRED' });
         try {
-          await notificationService.reservationExpired({ reservation, plot });
+          const reservation = await PlotReservation.findByPk(item.id);
+          const plot = reservation
+            ? await plotLifecycleService.findPlotById(reservation.plotId).catch(() => null)
+            : null;
+          if (reservation && plot) {
+            await notificationService.reservationExpired({ reservation, plot });
+          }
         } catch {
           // Non-blocking
         }
-      } catch (error) {
-        await transaction.rollback();
-        results.push({ reservationId: reservation.id, error: error.message });
+      } else if (item.action === 'ERROR') {
+        results.push({ reservationId: item.id, error: item.error });
+      } else if (item.action === 'GRACE') {
+        results.push({ reservationId: item.id, status: 'GRACE_PERIOD' });
+      } else {
+        results.push({ reservationId: item.id, status: item.status || item.action });
       }
     }
 

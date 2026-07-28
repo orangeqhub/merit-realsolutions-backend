@@ -9,6 +9,9 @@ const {
   PlotLayoutAmenity,
 } = require('../../models');
 const layoutConfigSaveService = require('./layoutConfigSaveService');
+const layoutValidationService = require('./layoutValidationService');
+const layoutLockService = require('./layoutLockService');
+const layoutDtoMapper = require('./layoutDtoMapper');
 const blockSaveService = require('./blockSaveService');
 const roadSaveService = require('./roadSaveService');
 const amenitySaveService = require('./amenitySaveService');
@@ -31,17 +34,14 @@ class LayoutGenerationSaveService {
       createdBy = null,
     } = payload;
 
-    if (!layoutId) {
-      const error = new Error('layoutId is required');
-      error.status = 400;
-      throw error;
-    }
+    const { layoutRef } = layoutValidationService.validateSaveGeneratedPayload({
+      layoutId,
+      plots,
+    });
 
-    if (!Array.isArray(plots) || !plots.length) {
-      const error = new Error('At least one generated plot is required');
-      error.status = 400;
-      throw error;
-    }
+    // Persist auto-lock from sales state, then block destructive regenerate.
+    await layoutLockService.syncAutoLockFromSales(layoutRef, { userId: createdBy });
+    await layoutLockService.assertDestructiveAllowed(layoutRef, 'save_generated');
 
     const transaction = await sequelize.transaction();
 
@@ -51,18 +51,46 @@ class LayoutGenerationSaveService {
       await PlotLayoutRoad.destroy({ where: { layoutRef: layoutId }, transaction });
       await PlotLayoutAmenity.destroy({ where: { layoutRef: layoutId }, transaction });
 
+      const existingConfig = await PlotLayoutConfiguration.findOne({
+        where: { layoutRef: layoutId },
+        transaction,
+      });
+      const existingPlain = existingConfig
+        ? existingConfig.get({ plain: true })
+        : null;
+
+      const nextConfiguration = {
+        ...(configuration || {}),
+        source: configuration?.source || 'generator',
+        media: {
+          banner: payload.layout?.banner || payload.banner || configuration?.media?.banner || null,
+          thumbnail: payload.layout?.thumbnail || payload.thumbnail || configuration?.media?.thumbnail || null,
+          layoutPlan: payload.layout?.layoutPlan || payload.layoutPlan || configuration?.media?.layoutPlan || null,
+          masterPlan: payload.layout?.masterPlan || payload.masterPlan || configuration?.media?.masterPlan || null,
+          gallery: Array.isArray(payload.layout?.gallery)
+            ? payload.layout.gallery
+            : (Array.isArray(configuration?.media?.gallery) ? configuration.media.gallery : []),
+        },
+        amenities: payload.layout?.amenities || configuration?.amenities || null,
+        specifications: payload.layout?.specifications || configuration?.specifications || null,
+      };
+
+      const generationConfig = configuration?.generationConfig
+        || configuration?.generation
+        || payload.generationConfig
+        || undefined;
+
       const configPayload = layoutConfigSaveService.buildConfigurationRecord({
         layoutRef: layoutId,
         layoutName,
         ventureRef: ventureId,
         ventureName,
-        configuration,
+        configuration: nextConfiguration,
         userId: createdBy,
-      });
-
-      const existingConfig = await PlotLayoutConfiguration.findOne({
-        where: { layoutRef: layoutId },
-        transaction,
+        existing: existingPlain,
+        operation: 'generate',
+        generationConfig,
+        createdFrom: 'GENERATOR',
       });
 
       if (existingConfig) {
@@ -133,7 +161,11 @@ class LayoutGenerationSaveService {
         statistics: plotResult.statistics,
       };
 
-      return {
+      const savedConfig = await PlotLayoutConfiguration.findOne({
+        where: { layoutRef: layoutId },
+      });
+
+      return layoutDtoMapper.withAdminLayoutV2({
         configuration: configPayload.configuration,
         blocks: blockSaveService.mapToClient(createdBlocks),
         roads: roadSaveService.mapToClient(createdRoads),
@@ -145,7 +177,7 @@ class LayoutGenerationSaveService {
           ventureId,
           summary,
         }),
-      };
+      }, savedConfig || configPayload);
     } catch (error) {
       await transaction.rollback();
       throw error;
@@ -153,33 +185,33 @@ class LayoutGenerationSaveService {
   }
 
   async getGeneratedLayout(layoutId) {
-    if (!layoutId) {
-      const error = new Error('layoutId is required');
-      error.status = 400;
-      throw error;
-    }
+    const layoutRef = layoutValidationService.requireLayoutRef(layoutId);
 
     const configuration = await PlotLayoutConfiguration.findOne({
-      where: { layoutRef: layoutId },
+      where: { layoutRef },
     });
 
     if (!configuration) {
       return null;
     }
 
+    const plain = configuration.get({ plain: true });
+    const runtime = layoutConfigSaveService.resolveRuntimeConfig(plain);
+
     const [blocks, roads, amenities, plots] = await Promise.all([
       PlotLayoutBlock.findAll({
-        where: { layoutRef: layoutId },
+        where: { layoutRef },
         order: [['sortOrder', 'ASC']],
       }),
-      PlotLayoutRoad.findAll({ where: { layoutRef: layoutId } }),
-      PlotLayoutAmenity.findAll({ where: { layoutRef: layoutId } }),
-      PlotInventoryPlot.findAll({ where: { layoutRef: layoutId } }),
+      PlotLayoutRoad.findAll({ where: { layoutRef } }),
+      PlotLayoutAmenity.findAll({ where: { layoutRef } }),
+      PlotInventoryPlot.findAll({ where: { layoutRef } }),
     ]);
 
-    return {
-      configuration: configuration.configuration,
-      layoutId,
+    return layoutDtoMapper.withAdminLayoutV2({
+      // Same response key as before — resolved via modular/legacy fallback.
+      configuration: runtime.configuration,
+      layoutId: layoutRef,
       layoutName: configuration.layoutName,
       ventureId: configuration.ventureRef,
       ventureName: configuration.ventureName,
@@ -194,7 +226,7 @@ class LayoutGenerationSaveService {
         plots: plots.length,
         previewObjects: blocks.length + roads.length + amenities.length + plots.length,
       },
-    };
+    }, plain);
   }
 }
 

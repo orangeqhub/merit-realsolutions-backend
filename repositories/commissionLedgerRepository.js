@@ -1,0 +1,5 @@
+'use strict';
+const { CommissionLedger, CommissionHistory, User, CommissionRule } = require('../models');
+const include = [{ model: User, as: 'employee', attributes: ['id','name','employeeCode','role'] }, { model: CommissionRule, as: 'rule', attributes: ['id','priority','notes'] }];
+class CommissionLedgerRepository { async findDuplicate(bookingId, employeeId, commissionRuleId, transaction) { return CommissionLedger.findOne({ where:{ bookingId, employeeId, commissionRuleId }, transaction }); } async create(payload, transaction) { return CommissionLedger.create(payload,{transaction}); } async byBooking(bookingId) { return CommissionLedger.findAll({where:{bookingId},include,order:[['createdAt','DESC']]}); } async byEmployee(employeeId) { return CommissionLedger.findAll({where:{employeeId},include,order:[['createdAt','DESC']]}); } async history(ledgerId, payload, transaction) { return CommissionHistory.create({commissionLedgerId:ledgerId,...payload},{transaction}); } }
+module.exports = new CommissionLedgerRepository();

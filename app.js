@@ -22,7 +22,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Request-Id']
 };
 app.use(cors(corsOptions));
 
@@ -41,6 +41,9 @@ if (process.env.NODE_ENV === 'development') {
 } else {
   app.use(morgan('combined', { stream: accessLogStream }));
 }
+
+const requestIdMiddleware = require('./middleware/requestId');
+app.use(requestIdMiddleware);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

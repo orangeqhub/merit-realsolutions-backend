@@ -6,6 +6,7 @@ const salesAssignmentService = require('./salesAssignmentService');
 const salesCrmService = require('./salesCrmService');
 const appNotificationService = require('./appNotificationService');
 const propertyRepository = require('../repositories/propertyRepository');
+const legacyCustomerFacade = require('./customer/legacyCustomerFacade');
 const { ROLES } = require('../constants/hierarchy');
 
 class WebsiteCustomerService {
@@ -50,6 +51,12 @@ class WebsiteCustomerService {
       createdByRole: 'WEBSITE',
       customerNotes: payload.message || payload.notes || 'Registered via website booking flow.',
     }, actor);
+
+    await legacyCustomerFacade.afterLegacyCustomerCreated(created, {
+      actorUserId: actor.id,
+      customerType: 'BUYER',
+      notes: payload.message || payload.notes || null,
+    });
 
     if (assigneeUserId) {
       try {

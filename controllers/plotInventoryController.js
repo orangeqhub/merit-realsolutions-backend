@@ -87,6 +87,87 @@ class PlotInventoryController {
       return next(error);
     }
   }
+
+  async upsertLayoutProfile(req, res, next) {
+    try {
+      const { ensureLayoutConfiguration } = require('../services/plotInventory/layoutPublicSupport');
+      const layoutDtoMapper = require('../services/plotInventory/layoutDtoMapper');
+      const layoutId = req.params.layoutId || req.body.layoutId;
+      const body = req.body || {};
+
+      const asNumberOrNull = (value) => {
+        if (value === undefined || value === null || value === '') return undefined;
+        const n = Number(value);
+        return Number.isFinite(n) ? n : undefined;
+      };
+
+      const profileFields = {
+        layoutType: body.layoutType,
+        layoutCode: body.layoutCode ?? body.code,
+        layoutNumber: body.layoutNumber ?? body.phase,
+        displayOrder: asNumberOrNull(body.displayOrder),
+        description: body.description,
+        canvasWidth: asNumberOrNull(body.canvasWidth),
+        canvasHeight: asNumberOrNull(body.canvasHeight),
+        defaultZoom: asNumberOrNull(body.defaultZoom),
+        minZoom: asNumberOrNull(body.minZoom),
+        maxZoom: asNumberOrNull(body.maxZoom),
+        coordinateSystem: body.coordinateSystem,
+        rotation: asNumberOrNull(body.rotation),
+        scale: asNumberOrNull(body.scale),
+        engineMode: body.engineMode,
+        lifecycleStatus: body.lifecycleStatus,
+        version: asNumberOrNull(body.version),
+        revision: asNumberOrNull(body.revision),
+        parentLayoutRef: body.parentLayoutRef,
+        createdFrom: body.createdFrom,
+      };
+
+      // Drop undefined keys so dual-write does not overwrite with undefined.
+      Object.keys(profileFields).forEach((key) => {
+        if (profileFields[key] === undefined) delete profileFields[key];
+      });
+
+      const row = await ensureLayoutConfiguration({
+        layoutId,
+        layoutName: body.layoutName || body.name,
+        ventureId: body.ventureId,
+        ventureName: body.ventureName,
+        configuration: {
+          source: body.source || 'admin',
+          phase: body.layoutNumber || body.phase || 'Phase 1',
+          description: body.description,
+        },
+        media: {
+          banner: body.banner,
+          thumbnail: body.thumbnail,
+          layoutPlan: body.layoutPlan,
+          masterPlan: body.masterPlan,
+          gallery: body.gallery || [],
+        },
+        amenities: body.amenities || null,
+        specifications: body.specifications || null,
+        userId: req.user?.id || null,
+        profileFields,
+      });
+
+      if (body.ventureId) {
+        const ventureCatalogService = require('../services/ventureCatalogService');
+        await ventureCatalogService.syncFromInventory({
+          ventureRef: body.ventureId,
+          ventureName: body.ventureName,
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: 'Layout profile synced.',
+        data: layoutDtoMapper.toAdminLayoutDto(row),
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
 }
 
 module.exports = new PlotInventoryController();

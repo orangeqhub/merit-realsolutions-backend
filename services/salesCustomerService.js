@@ -16,6 +16,7 @@ const userService = require('./userService');
 const hierarchyService = require('./hierarchyService');
 const salesCrmService = require('./salesCrmService');
 const appNotificationService = require('./appNotificationService');
+const legacyCustomerFacade = require('./customer/legacyCustomerFacade');
 const { ROLES, ROLE_LABELS, USER_STATUSES } = require('../constants/hierarchy');
 
 const CREATOR_INCLUDE = {
@@ -282,6 +283,13 @@ class SalesCustomerService {
       customerNotes: payload.notes || payload.customerNotes || null,
     }, actor);
 
+    // Customer Module runtime sync (canonical identity) — preserves User response contract
+    await legacyCustomerFacade.afterLegacyCustomerCreated(result, {
+      actorUserId: actor.id,
+      customerType: payload.customerType || 'BUYER',
+      notes: payload.notes || payload.customerNotes || null,
+    });
+
     try {
       await salesCrmService.assignCustomer(
         result.id,
@@ -330,7 +338,11 @@ class SalesCustomerService {
     if (!user || user.role !== ROLES.CUSTOMER) throw new Error('CUSTOMER_NOT_FOUND');
     if (!(await hierarchyService.canAccessCustomer(actor, user))) throw new Error('ACCESS_DENIED');
 
-    return userService.updateCustomerUser(id, payload, actor);
+    const updated = await userService.updateCustomerUser(id, payload, actor);
+    await legacyCustomerFacade.afterLegacyCustomerUpdated(updated, payload, {
+      actorUserId: actor.id,
+    });
+    return updated;
   }
 
   async setCustomerStatus(actor, id, status) {
@@ -345,6 +357,9 @@ class SalesCustomerService {
     }
 
     await user.update({ status });
+    await legacyCustomerFacade.afterLegacyCustomerStatusChanged(id, status, {
+      actorUserId: actor.id,
+    });
     return this.formatCustomer(user);
   }
 

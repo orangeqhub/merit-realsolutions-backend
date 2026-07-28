@@ -1,12 +1,36 @@
 'use strict';
 
-const { PlotInventoryPlot, PlotStatusHistory } = require('../../models');
+/**
+ * Sales-engine plot lifecycle facade (M4).
+ *
+ * Preserves the legacy API used by reservation / booking / finance modules,
+ * and delegates all status writes to the Plot Module Lifecycle Engine.
+ *
+ * Callers continue to pass Title-case legacy statuses (Available, Reserved, …).
+ */
+
+const { PlotInventoryPlot } = require('../../models');
 const { PLOT_LIFECYCLE, PLOT_STATUS } = require('./constants');
+const plotLifecycleEngine = require('../plotInventory/plotLifecycleEngine');
+const { PlotLifecycleError } = require('../plotInventory/plotLifecycleErrors');
+const {
+  mapLegacyStatusToLifecycle,
+  mapLifecycleToLegacyStatus,
+  normalizeLegacyStatus,
+} = require('../../utils/plotDomainHelpers');
+
+const CALLER = 'plotSalesEngine.plotLifecycleService';
 
 class PlotLifecycleService {
   canTransition(fromStatus, toStatus) {
     const allowed = PLOT_LIFECYCLE[fromStatus] || [];
-    return allowed.includes(toStatus);
+    if (allowed.includes(toStatus)) return true;
+
+    // Also accept engine matrix (covers additive lifecycle states).
+    return plotLifecycleEngine.canTransition(
+      mapLegacyStatusToLifecycle(fromStatus),
+      mapLegacyStatusToLifecycle(toStatus)
+    );
   }
 
   assertTransition(fromStatus, toStatus) {
@@ -20,6 +44,10 @@ class PlotLifecycleService {
     }
   }
 
+  /**
+   * Dual-write plot status via Plot Lifecycle Engine.
+   * @returns {Promise<import('sequelize').Model>} updated plot
+   */
   async updatePlotStatus({
     plotId,
     toStatus,
@@ -32,46 +60,44 @@ class PlotLifecycleService {
     activeReservationId = undefined,
     activeBookingId = undefined,
   }) {
-    const plot = await PlotInventoryPlot.findByPk(plotId, { transaction, lock: transaction?.LOCK?.UPDATE });
-    if (!plot) {
-      const error = new Error('Plot not found');
-      error.status = 404;
+    const legacyTarget = normalizeLegacyStatus(toStatus);
+    const lifecycleTarget = mapLegacyStatusToLifecycle(legacyTarget);
+
+    try {
+      const result = await plotLifecycleEngine.transition({
+        plotId,
+        toStatus: lifecycleTarget,
+        transaction: transaction || null,
+        reservationId,
+        bookingId,
+        actorUserId,
+        reason,
+        metadata: {
+          ...(metadata && typeof metadata === 'object' ? metadata : {}),
+          legacyToStatus: legacyTarget,
+          source: 'plotSalesEngine',
+        },
+        activeReservationId,
+        activeBookingId,
+        // Preserve pre-M3 sales behavior (no litigation/mortgage hard-block).
+        enforceRestrictions: false,
+        // Sales/finance callers already write domain timeline events.
+        recordTimeline: true,
+        callerModule: CALLER,
+      });
+
+      return result.plot;
+    } catch (error) {
+      if (error instanceof PlotLifecycleError) {
+        // Re-shape to legacy error contract expected by existing callers.
+        const legacy = new Error(error.message);
+        legacy.status = error.status || 409;
+        legacy.code = error.code || 'INVALID_PLOT_TRANSITION';
+        legacy.details = error.details;
+        throw legacy;
+      }
       throw error;
     }
-
-    const fromStatus = plot.status;
-    if (fromStatus !== toStatus) {
-      this.assertTransition(fromStatus, toStatus);
-    }
-
-    const updates = {
-      status: toStatus,
-      statusChangedAt: new Date(),
-    };
-
-    if (activeReservationId !== undefined) updates.activeReservationId = activeReservationId;
-    if (activeBookingId !== undefined) updates.activeBookingId = activeBookingId;
-
-    await plot.update(updates, { transaction });
-
-    if (fromStatus !== toStatus) {
-      await PlotStatusHistory.create(
-        {
-          plotId: plot.id,
-          plotRef: plot.plotRef,
-          fromStatus,
-          toStatus,
-          reservationId,
-          bookingId,
-          actorUserId,
-          reason,
-          metadata,
-        },
-        { transaction }
-      );
-    }
-
-    return plot.reload({ transaction });
   }
 
   async findPlotByRef(plotRef, transaction) {
@@ -98,7 +124,8 @@ class PlotLifecycleService {
   }
 
   assertAvailable(plot) {
-    if (plot.status !== PLOT_STATUS.AVAILABLE) {
+    const status = plot.status || mapLifecycleToLegacyStatus(plot.lifecycleStatus);
+    if (status !== PLOT_STATUS.AVAILABLE) {
       const error = new Error('Plot is not available for reservation');
       error.status = 409;
       error.code = 'PLOT_NOT_AVAILABLE';
@@ -107,7 +134,8 @@ class PlotLifecycleService {
   }
 
   assertReserved(plot) {
-    if (plot.status !== PLOT_STATUS.RESERVED) {
+    const status = plot.status || mapLifecycleToLegacyStatus(plot.lifecycleStatus);
+    if (status !== PLOT_STATUS.RESERVED) {
       const error = new Error('Plot must be reserved before booking');
       error.status = 409;
       error.code = 'PLOT_NOT_RESERVED';

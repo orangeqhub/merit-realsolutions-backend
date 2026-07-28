@@ -682,7 +682,7 @@ class UserService {
   }
 
   async listSalesUsersForAssignment(roleFilter = null) {
-    const where = { role: { [Op.in]: EMPLOYEE_ROLES }, status: 'ACTIVE' };
+      const where = { role: { [Op.in]: [...EMPLOYEE_ROLES, ROLES.CHANNEL_AGENT] }, status: 'ACTIVE' };
     if (roleFilter) where.role = roleFilter;
     const rows = await User.findAll({
       where,

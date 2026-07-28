@@ -8,6 +8,7 @@ function mapError(error, res, next) {
     SITE_VISIT_NOT_FOUND: [404, 'Site visit not found.'],
     VEHICLE_REQUEST_NOT_FOUND: [404, 'Vehicle request not found.'],
     ASSIGNMENT_NOT_FOUND: [404, 'Vehicle assignment not found.'],
+    SELF_ARRANGEMENT_CONFIRMATION_REQUIRED: [400, 'Self vehicle confirmation is required.'],
     ACCESS_DENIED: [403, 'You do not have permission to perform this action.'],
   };
   if (map[error.message]) {

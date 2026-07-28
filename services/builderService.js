@@ -138,6 +138,7 @@ class BuilderService {
     const where = {};
 
     if (filters.status) where.status = filters.status;
+    if (filters.salesPartnershipType) where.salesPartnershipType = filters.salesPartnershipType;
 
     if (filters.search) {
       const term = `%${filters.search}%`;

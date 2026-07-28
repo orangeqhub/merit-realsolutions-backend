@@ -1,0 +1,1 @@
+'use strict';const service=require('../services/salesPerformanceDashboardService');class Controller{async data(req,res,next){try{res.json({success:true,data:await service.data(req.query)});}catch(e){next(e)}}}module.exports=new Controller();

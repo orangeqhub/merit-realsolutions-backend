@@ -3,11 +3,11 @@ require('dotenv').config();
 const { Client } = require('pg');
 
 async function createDatabase() {
-  const dbName = process.env.DB_NAME || 'meritrealsolutions_db';
+  const dbName = process.env.DB_NAME || 'meritrealsolutions_test';
 
   const client = new Client({
     host: process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.DB_PORT || '5432', 10),
+    port: parseInt(process.env.DB_PORT || '5433', 10),
     user: process.env.DB_USER || 'postgres',
     password: process.env.DB_PASSWORD || 'root',
     database: 'postgres'

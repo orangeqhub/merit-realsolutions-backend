@@ -76,6 +76,14 @@ class AdminDashboardService {
         paymentFunnel: financialMetrics.paymentFunnel,
       },
       ventures: ventureRows.slice(0, 5).map(formatVenture),
+      moduleDashboard: await (async () => {
+        try {
+          const legacyReportsFacade = require('./reports/legacyReportsFacade');
+          return await legacyReportsFacade.getModuleDashboardSummary({});
+        } catch {
+          return null;
+        }
+      })(),
     };
   }
 }

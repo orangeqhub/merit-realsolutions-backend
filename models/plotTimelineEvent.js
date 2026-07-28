@@ -9,11 +9,18 @@ module.exports = (sequelize, DataTypes) => {
       PlotTimelineEvent.belongsTo(models.PlotReservation, { foreignKey: 'reservationId', as: 'reservation' });
       PlotTimelineEvent.belongsTo(models.Booking, { foreignKey: 'bookingId', as: 'booking' });
       PlotTimelineEvent.belongsTo(models.User, { foreignKey: 'actorUserId', as: 'actor' });
+      PlotTimelineEvent.belongsTo(models.User, { foreignKey: 'createdBy', as: 'creator' });
+      PlotTimelineEvent.belongsTo(models.User, { foreignKey: 'updatedBy', as: 'updater' });
     }
   }
 
   PlotTimelineEvent.init(
     {
+      uuid: {
+        type: DataTypes.UUID,
+        allowNull: true,
+        defaultValue: DataTypes.UUIDV4,
+      },
       plotId: { type: DataTypes.INTEGER, allowNull: false },
       plotRef: { type: DataTypes.STRING, allowNull: false },
       reservationId: DataTypes.INTEGER,
@@ -23,12 +30,20 @@ module.exports = (sequelize, DataTypes) => {
       description: DataTypes.TEXT,
       actorUserId: DataTypes.INTEGER,
       metadata: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
-      visibleToCustomer: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+      visibleToCustomer: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true,
+      },
+      createdBy: DataTypes.INTEGER,
+      updatedBy: DataTypes.INTEGER,
+      deletedAt: DataTypes.DATE,
     },
     {
       sequelize,
       modelName: 'PlotTimelineEvent',
       tableName: 'plot_timeline_events',
+      paranoid: false,
     }
   );
 

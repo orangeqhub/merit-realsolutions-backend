@@ -36,6 +36,11 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.STRING,
       allowNull: false,
     },
+    // This is intentionally independent from the builder/company classification.
+    salesPartnershipType: {
+      type: DataTypes.ENUM('FULL_TIME', 'PART_TIME'),
+      allowNull: true,
+    },
     logo: DataTypes.STRING,
     coverImage: DataTypes.STRING,
     description: DataTypes.TEXT,

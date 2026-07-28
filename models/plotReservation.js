@@ -15,6 +15,13 @@ module.exports = (sequelize, DataTypes) => {
       PlotReservation.belongsTo(models.User, { foreignKey: 'customerUserId', as: 'customer' });
       PlotReservation.belongsTo(models.User, { foreignKey: 'approvedBy', as: 'approver' });
       PlotReservation.belongsTo(models.User, { foreignKey: 'createdBy', as: 'creator' });
+      PlotReservation.belongsTo(models.User, { foreignKey: 'updatedBy', as: 'updater' });
+      if (models.Booking) {
+        PlotReservation.hasMany(models.Booking, {
+          foreignKey: 'reservationId',
+          as: 'derivedBookings',
+        });
+      }
     }
   }
 
@@ -57,11 +64,38 @@ module.exports = (sequelize, DataTypes) => {
       approvedAt: DataTypes.DATE,
       createdBy: DataTypes.INTEGER,
       metadata: { type: DataTypes.JSONB, allowNull: false, defaultValue: {} },
+
+      // Booking Module V1 additive columns
+      reservationStatus: {
+        type: DataTypes.STRING(32),
+        allowNull: true,
+      },
+      graceEndsAt: DataTypes.DATE,
+      cancelledAt: DataTypes.DATE,
+      expiredAt: DataTypes.DATE,
+      updatedBy: DataTypes.INTEGER,
+      version: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 1,
+      },
+      isDeleted: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+      },
+      deletedAt: DataTypes.DATE,
+      attributes: {
+        type: DataTypes.JSONB,
+        allowNull: false,
+        defaultValue: {},
+      },
     },
     {
       sequelize,
       modelName: 'PlotReservation',
       tableName: 'plot_reservations',
+      // Soft-delete remains application-flagged; no paranoid for BC query behavior.
     }
   );
 

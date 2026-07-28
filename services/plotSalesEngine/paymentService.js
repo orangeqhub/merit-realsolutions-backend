@@ -1,44 +1,85 @@
 'use strict';
 
+/**
+ * Legacy Plot Payment Service facade (Payment Module M5).
+ *
+ * Preserves public method signatures for Sales CRM / booking convert.
+ * Canonical money lifecycle: paymentRuntime → Payment Engine →
+ * Receipt & Installment Engine → Booking Apply API.
+ *
+ * Side effects kept at the facade boundary:
+ * - plot timeline events
+ * - payment notifications
+ */
+
 const { Payment } = require('../../models');
-const paymentRepository = require('../../repositories/paymentRepository');
 const timelineService = require('./timelineService');
 const notificationService = require('./notificationService');
 const { TIMELINE_EVENTS } = require('./constants');
+const paymentRuntime = require('../payment/paymentRuntime');
+const paymentEngine = require('../payment/paymentEngine');
+const receiptInstallmentEngine = require('../payment/receiptInstallmentEngine');
 
 function roundMoney(value) {
   return Number(Number(value || 0).toFixed(2));
 }
 
 class PaymentService {
-  async recordAdvance({ booking, plot, amount, actorUser, transaction, paymentMethod = 'CASH' }) {
-    const payment = await paymentRepository.create(
-      {
-        bookingId: booking.id,
-        amount: roundMoney(amount),
-        paymentMethod,
-        status: 'APPROVED',
-        paymentReference: `ADV-${booking.bookingNumber}`,
-        paidAt: new Date(),
-        approvedByUserId: actorUser?.id || null,
-        metadata: { type: 'ADVANCE', plotRef: plot.plotRef },
-      },
-      transaction
-    );
+  /** Canonical engines — used by M5 verification. */
+  get engine() {
+    return paymentEngine;
+  }
 
-    await timelineService.record({
-      plotId: plot.id,
-      plotRef: plot.plotRef,
-      eventType: TIMELINE_EVENTS.PAYMENT_RECEIVED,
-      title: 'Advance Payment Received',
-      description: `Advance of ₹${roundMoney(amount)} recorded for booking ${booking.bookingNumber}.`,
+  get receiptEngine() {
+    return receiptInstallmentEngine;
+  }
+
+  get runtime() {
+    return paymentRuntime;
+  }
+
+  async recordAdvance({
+    booking,
+    plot,
+    amount,
+    actorUser,
+    transaction = null,
+    paymentMethod = 'CASH',
+  }) {
+    const paidAmount = roundMoney(amount);
+    const settled = await paymentRuntime.recordPostedPayment({
       bookingId: booking.id,
+      amount: paidAmount,
+      paymentMethod,
+      referenceNumber: `ADV-${booking.bookingNumber}`,
+      remarks: 'Advance payment',
+      receiptType: 'ADVANCE',
+      metadata: {
+        type: 'ADVANCE',
+        plotRef: plot?.plotRef || booking.plotRef || null,
+      },
+      allocate: { mode: 'FIFO' },
       actorUserId: actorUser?.id || null,
-      metadata: { paymentId: payment.id, amount: roundMoney(amount) },
+      verificationNotes: 'Advance counted',
+      reason: 'Advance posted',
       transaction,
     });
 
-    return payment;
+    if (plot) {
+      await timelineService.record({
+        plotId: plot.id,
+        plotRef: plot.plotRef,
+        eventType: TIMELINE_EVENTS.PAYMENT_RECEIVED,
+        title: 'Advance Payment Received',
+        description: `Advance of ₹${paidAmount} recorded for booking ${booking.bookingNumber}.`,
+        bookingId: booking.id,
+        actorUserId: actorUser?.id || null,
+        metadata: { paymentId: settled.payment.id, amount: paidAmount },
+        transaction,
+      });
+    }
+
+    return settled.payment;
   }
 
   async getLedger(bookingId) {
@@ -48,7 +89,8 @@ class PaymentService {
     });
 
     const totalPaid = payments
-      .filter((payment) => ['APPROVED', 'SUCCESS'].includes(payment.status))
+      .filter((payment) => ['APPROVED', 'SUCCESS'].includes(payment.status)
+        || payment.paymentStatus === 'POSTED')
       .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
 
     return {
@@ -58,6 +100,7 @@ class PaymentService {
           id: plain.id,
           amount: roundMoney(plain.amount),
           status: plain.status,
+          paymentStatus: plain.paymentStatus || null,
           paymentMethod: plain.paymentMethod,
           paymentReference: plain.paymentReference,
           dueDate: plain.metadata?.dueDate || null,
@@ -67,10 +110,11 @@ class PaymentService {
       }),
       totalPaid: roundMoney(totalPaid),
       receipts: payments
-        .filter((payment) => payment.receiptUrl)
+        .filter((payment) => payment.receiptUrl || payment.receiptNumber)
         .map((payment) => ({
           id: payment.id,
-          receiptUrl: payment.receiptUrl,
+          receiptUrl: payment.receiptUrl || null,
+          receiptNumber: payment.receiptNumber || null,
           amount: roundMoney(payment.amount),
           paidAt: payment.paidAt,
         })),
@@ -83,10 +127,10 @@ class PaymentService {
     paymentMethod = 'CASH',
     notes = null,
     actorUser = null,
+    transaction: externalTx = null,
   }) {
     const bookingRepository = require('../../repositories/bookingRepository');
     const plotLifecycleService = require('./plotLifecycleService');
-    const { sequelize } = require('../../models');
 
     const booking = await bookingRepository.findById(bookingId);
     if (!booking || booking.entityType !== 'PLOT') {
@@ -102,77 +146,82 @@ class PaymentService {
       throw error;
     }
 
-    const transaction = await sequelize.transaction();
-    try {
+    const result = await paymentRuntime.runInTransaction(externalTx, async (transaction) => {
       const plot = await plotLifecycleService.findPlotById(booking.entityId, transaction);
-      const payment = await paymentRepository.create(
-        {
-          bookingId: booking.id,
-          amount: paidAmount,
-          paymentMethod,
-          status: 'APPROVED',
-          paymentReference: `OFF-${booking.bookingNumber}-${Date.now()}`,
-          paidAt: new Date(),
-          approvedByUserId: actorUser?.id || null,
-          metadata: { type: 'OFFLINE', notes, plotRef: plot.plotRef },
-        },
-        transaction
-      );
 
-      const nextPaid = roundMoney(Number(booking.totalPaid || 0) + paidAmount);
-      const price = roundMoney(booking.propertyPrice || booking.totalAmount || 0);
-      const remaining = Math.max(0, roundMoney(price - nextPaid));
-
-      await bookingRepository.updateById(
-        booking.id,
-        {
-          totalPaid: nextPaid,
-          remainingBalance: remaining,
-          amount: paidAmount,
-        },
-        transaction
-      );
-
-      await timelineService.record({
-        plotId: plot.id,
-        plotRef: plot.plotRef,
-        eventType: TIMELINE_EVENTS.PAYMENT_RECEIVED,
-        title: 'Offline Payment Recorded',
-        description: `₹${paidAmount} recorded for booking ${booking.bookingNumber}.`,
+      const settled = await paymentRuntime.recordPostedPayment({
         bookingId: booking.id,
+        amount: paidAmount,
+        paymentMethod,
+        referenceNumber: `OFF-${booking.bookingNumber}-${Date.now()}`,
+        remarks: notes,
+        receiptType: 'INSTALLMENT',
+        metadata: {
+          type: 'OFFLINE',
+          notes,
+          plotRef: plot?.plotRef || booking.plotRef || null,
+        },
+        allocate: { mode: 'FIFO' },
         actorUserId: actorUser?.id || null,
-        metadata: { paymentId: payment.id, amount: paidAmount, paymentMethod },
+        verificationNotes: notes || 'Offline payment verified',
+        reason: 'Offline payment posted',
         transaction,
       });
 
-      await transaction.commit();
-
-      const updated = await bookingRepository.findById(booking.id);
-      try {
-        await this.syncPaymentNotification(updated, plot, payment);
-      } catch {
-        // Non-blocking
+      if (plot) {
+        await timelineService.record({
+          plotId: plot.id,
+          plotRef: plot.plotRef,
+          eventType: TIMELINE_EVENTS.PAYMENT_RECEIVED,
+          title: 'Offline Payment Recorded',
+          description: `₹${paidAmount} recorded for booking ${booking.bookingNumber}.`,
+          bookingId: booking.id,
+          actorUserId: actorUser?.id || null,
+          metadata: {
+            paymentId: settled.payment.id,
+            amount: paidAmount,
+            paymentMethod,
+          },
+          transaction,
+        });
       }
 
-      return {
-        payment: {
-          id: payment.id,
-          amount: paidAmount,
-          paymentMethod,
-          status: payment.status,
-          paymentReference: payment.paymentReference,
-        },
-        booking: {
-          id: updated.id,
-          bookingNumber: updated.bookingNumber,
-          totalPaid: roundMoney(updated.totalPaid),
-          remainingBalance: roundMoney(updated.remainingBalance),
-        },
-      };
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
+      return { settled, plot };
+    });
+
+    const updated = await bookingRepository.findById(booking.id);
+    try {
+      await this.syncPaymentNotification(updated, result.plot, result.settled.payment);
+    } catch {
+      // Non-blocking
     }
+
+    return {
+      payment: {
+        id: result.settled.payment.id,
+        amount: paidAmount,
+        paymentMethod,
+        status: result.settled.payment.status,
+        paymentStatus: result.settled.payment.paymentStatus,
+        paymentReference: result.settled.payment.paymentReference
+          || result.settled.payment.referenceNumber,
+        receiptNumber: result.settled.receipt?.receiptNumber
+          || result.settled.payment.receiptNumber,
+      },
+      booking: {
+        id: updated.id,
+        bookingNumber: updated.bookingNumber,
+        totalPaid: roundMoney(updated.totalPaid),
+        remainingBalance: roundMoney(updated.remainingBalance),
+      },
+      receipt: result.settled.receipt
+        ? {
+          id: result.settled.receipt.id,
+          receiptNumber: result.settled.receipt.receiptNumber,
+          receiptStatus: result.settled.receipt.receiptStatus,
+        }
+        : null,
+    };
   }
 
   async syncPaymentNotification(booking, plot, payment) {

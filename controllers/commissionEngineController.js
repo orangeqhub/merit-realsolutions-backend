@@ -1,0 +1,3 @@
+'use strict'; const engine=require('../services/commissionEngineService');
+class CommissionEngineController { async calculate(req,res,next){try{res.json({success:true,data:await engine.calculate(req.params.bookingId,req.user.id)});}catch(e){next(e);}} async recalculate(req,res,next){try{res.json({success:true,data:await engine.recalculate(req.params.bookingId,req.user.id)});}catch(e){next(e);}} async booking(req,res,next){try{res.json({success:true,data:await engine.byBooking(req.params.bookingId)});}catch(e){next(e);}} async employee(req,res,next){try{res.json({success:true,data:await engine.byEmployee(req.params.employeeId)});}catch(e){next(e);}} }
+module.exports=new CommissionEngineController();

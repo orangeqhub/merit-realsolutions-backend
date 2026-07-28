@@ -62,6 +62,19 @@ function parseComments(comments) {
 }
 
 class FinanceModuleService {
+  /** Canonical payment engines — used by M5 verification. */
+  get paymentEngine() {
+    return require('./payment/paymentEngine');
+  }
+
+  get receiptEngine() {
+    return require('./payment/receiptInstallmentEngine');
+  }
+
+  get runtime() {
+    return require('./payment/paymentRuntime');
+  }
+
   async writeAudit({ actor, action, entityType, entityId, changes = {}, userId = null }) {
     try {
       await auditLogService.log({
@@ -265,11 +278,26 @@ class FinanceModuleService {
   }
 
   async ensureInstallmentSchedule(booking, paymentPlan = [], actor = null, transaction = null) {
-    const existing = await BookingInstallment.count({
+    const receiptInstallmentEngine = require('./payment/receiptInstallmentEngine');
+    const { InstallmentSchedule } = require('../models');
+
+    const existingLegacy = await BookingInstallment.count({
       where: { bookingId: booking.id },
       transaction,
     });
-    if (existing > 0) {
+    if (existingLegacy > 0) {
+      return BookingInstallment.findAll({
+        where: { bookingId: booking.id },
+        order: [['installmentNumber', 'ASC']],
+        transaction,
+      });
+    }
+
+    const existingCanonical = await InstallmentSchedule.findOne({
+      where: { bookingId: booking.id, isDeleted: false },
+      transaction,
+    });
+    if (existingCanonical) {
       return BookingInstallment.findAll({
         where: { bookingId: booking.id },
         order: [['installmentNumber', 'ASC']],
@@ -296,25 +324,37 @@ class FinanceModuleService {
       }
     }
 
-    const rows = [];
-    for (let index = 0; index < plan.length; index += 1) {
-      const item = plan[index];
-      const amount = roundMoney(item.amount || item.installmentAmount || 0);
-      // eslint-disable-next-line no-await-in-loop
-      const row = await BookingInstallment.create({
-        bookingId: booking.id,
+    if (!plan.length) {
+      return [];
+    }
+
+    const totalAmount = roundMoney(
+      plan.reduce((sum, item) => sum + Number(item.amount || item.installmentAmount || 0), 0)
+    );
+
+    await receiptInstallmentEngine.createSchedule({
+      bookingId: booking.id,
+      totalAmount: totalAmount || roundMoney(booking.propertyPrice || 0),
+      currency: 'INR',
+      dualWriteLegacy: true,
+      lines: plan.map((item, index) => ({
         installmentNumber: item.installmentNumber || index + 1,
         dueDate: item.dueDate || null,
-        amount,
-        paidAmount: 0,
-        pendingAmount: amount,
-        status: 'PENDING',
-        createdByUserId: actor?.id || null,
-        updatedByUserId: actor?.id || null,
-        metadata: { source: 'AUTO_SCHEDULE' },
-      }, { transaction });
-      rows.push(row);
-    }
+        expectedAmount: roundMoney(item.amount || item.installmentAmount || 0),
+        allocationType: item.allocationType
+          || (index === 0 && Number(item.amount) === Number(booking.totalPaid) ? 'ADVANCE' : 'INSTALLMENT'),
+      })),
+      metadata: { source: 'financeModuleService.ensureInstallmentSchedule' },
+    }, {
+      actorUserId: actor?.id || null,
+      transaction,
+    });
+
+    const rows = await BookingInstallment.findAll({
+      where: { bookingId: booking.id },
+      order: [['installmentNumber', 'ASC']],
+      transaction,
+    });
 
     if (rows.length) {
       await this.writeAudit({
@@ -802,6 +842,7 @@ class FinanceModuleService {
 
   async recordInstallmentPayment(actor, installmentId, payload = {}) {
     this.assertCanMutateFinance(actor);
+    const paymentRuntime = require('./payment/paymentRuntime');
     const installment = await BookingInstallment.findByPk(installmentId, {
       include: [{ model: Booking, as: 'booking' }],
     });
@@ -819,83 +860,42 @@ class FinanceModuleService {
       throw error;
     }
 
-    let paymentRecord;
-    if (installment.booking.entityType === 'PLOT') {
-      const result = await plotPaymentService.recordOfflinePayment({
+    const paymentMethod = payload.paymentMethod || 'CASH';
+    const notes = payload.notes || `Installment #${installment.installmentNumber}`;
+
+    const settled = await paymentRuntime.runInTransaction(null, async (transaction) => {
+      // Ensure canonical schedule exists for allocation dual-write
+      await this.ensureInstallmentSchedule(installment.booking, [], actor, transaction);
+
+      const allocate = await paymentRuntime.buildManualAllocateForLegacy(
+        installment,
+        amount,
+        transaction
+      );
+
+      return paymentRuntime.recordPostedPayment({
         bookingId: installment.bookingId,
         amount,
-        paymentMethod: payload.paymentMethod || 'CASH',
-        notes: payload.notes || `Installment #${installment.installmentNumber}`,
-        actorUser: actor,
-      });
-      paymentRecord = result?.payment
-        ? await Payment.findByPk(result.payment.id)
-        : null;
-      if (paymentRecord) {
-        const paymentRepository = require('../repositories/paymentRepository');
-        const receiptNumber = paymentRecord.receiptNumber
-          || await paymentRepository.generateReceiptNumber();
-        const paymentNumber = paymentRecord.paymentNumber
-          || await paymentRepository.generatePaymentNumber();
-        await paymentRecord.update({
-          receiptNumber,
-          paymentNumber,
-          receiptType: 'INSTALLMENT',
-          metadata: {
-            ...(paymentRecord.metadata || {}),
-            type: 'INSTALLMENT',
-            installmentId: installment.id,
-            installmentNumber: installment.installmentNumber,
-          },
-        });
-      }
-    } else {
-      const paymentRepository = require('../repositories/paymentRepository');
-      paymentRecord = await paymentRepository.create({
-        bookingId: installment.bookingId,
-        amount,
-        paymentMethod: payload.paymentMethod || 'CASH',
-        status: 'APPROVED',
-        paymentNumber: await paymentRepository.generatePaymentNumber(),
-        receiptNumber: await paymentRepository.generateReceiptNumber(),
-        paymentReference: payload.transactionReference || `INST-${installment.id}`,
-        paidAt: new Date(),
-        approvedByUserId: actor.id,
+        paymentMethod,
+        referenceNumber: payload.transactionReference
+          || `INST-${installment.id}-${Date.now()}`,
+        remarks: notes,
         receiptType: 'INSTALLMENT',
         metadata: {
           type: 'INSTALLMENT',
           installmentId: installment.id,
           installmentNumber: installment.installmentNumber,
         },
+        allocate,
+        actorUserId: actor?.id || null,
+        verificationNotes: notes,
+        reason: 'Installment payment posted',
+        transaction,
       });
-      const booking = installment.booking;
-      const totalPaid = roundMoney(Number(booking.totalPaid || 0) + amount);
-      await booking.update({
-        totalPaid,
-        remainingBalance: roundMoney(Math.max(0, Number(booking.propertyPrice || 0) - totalPaid)),
-      });
-    }
-
-    if (!paymentRecord) {
-      const error = new Error('PAYMENT_NOT_FOUND');
-      error.status = 500;
-      throw error;
-    }
-
-    const paidAmount = roundMoney(Number(installment.paidAmount || 0) + amount);
-    const pendingAmount = roundMoney(Math.max(0, Number(installment.amount) - paidAmount));
-    const status = pendingAmount <= 0 ? 'PAID' : 'PARTIAL';
-
-    await installment.update({
-      paidAmount,
-      pendingAmount,
-      status,
-      paidDate: new Date(),
-      paymentMethod: payload.paymentMethod || installment.paymentMethod || 'CASH',
-      receiptNumber: paymentRecord.receiptNumber || paymentRecord.paymentNumber || installment.receiptNumber,
-      paymentId: paymentRecord.id,
-      updatedByUserId: actor.id,
     });
+
+    const paymentRecord = settled.payment;
+    await installment.reload();
 
     await this.writeAudit({
       actor,
@@ -907,9 +907,10 @@ class FinanceModuleService {
     });
 
     return {
-      installment: this.formatInstallment(await installment.reload()),
+      installment: this.formatInstallment(installment),
       payment: paymentRecord,
       ledger: await this.getLedger(actor, installment.bookingId),
+      receipt: settled.receipt,
     };
   }
 
@@ -994,6 +995,12 @@ class FinanceModuleService {
       error.status = 403;
       throw error;
     }
+    const paymentRuntime = require('./payment/paymentRuntime');
+    const paymentEngine = require('./payment/paymentEngine');
+    const receiptInstallmentEngine = require('./payment/receiptInstallmentEngine');
+    const { resolveCurrentEngineStatus } = require('./payment/paymentTransitions');
+    const { PaymentReceipt } = require('../models');
+
     const payment = await Payment.findByPk(paymentId, {
       include: [{ model: Booking, as: 'booking' }],
     });
@@ -1002,17 +1009,48 @@ class FinanceModuleService {
       error.status = 404;
       throw error;
     }
-    await payment.update({
-      deletedByUserId: actor.id,
-      metadata: { ...(payment.metadata || {}), deleteReason: reason },
+
+    const text = reason || 'Soft-deleted via finance module';
+    const status = resolveCurrentEngineStatus(payment);
+
+    await paymentRuntime.runInTransaction(null, async (transaction) => {
+      if (status === 'POSTED') {
+        const activeReceipt = await PaymentReceipt.findOne({
+          where: { paymentId: payment.id, receiptStatus: 'ISSUED' },
+          transaction,
+        });
+        if (activeReceipt) {
+          await receiptInstallmentEngine.voidReceipt(activeReceipt.id, {
+            actorUserId: actor.id,
+            reason: text,
+            transaction,
+          });
+        }
+        await paymentEngine.reversePayment(payment.id, {
+          actorUserId: actor.id,
+          reason: text,
+          transaction,
+        });
+      } else if (!['VOID', 'REVERSED', 'REJECTED'].includes(status)) {
+        await paymentEngine.voidPayment(payment.id, {
+          actorUserId: actor.id,
+          reason: text,
+          transaction,
+        });
+      }
+
+      await payment.update({
+        deletedByUserId: actor.id,
+        metadata: { ...(payment.metadata || {}), deleteReason: text },
+      }, { transaction });
     });
-    await payment.destroy();
+
     await this.writeAudit({
       actor,
       action: FINANCE_AUDIT_ACTIONS.PAYMENT_SOFT_DELETED,
       entityType: 'PAYMENT',
       entityId: payment.id,
-      changes: { reason },
+      changes: { reason: text, via: 'paymentEngine' },
       userId: payment.booking?.customerUserId,
     });
     return { softDeleted: true, id: payment.id };
@@ -1193,6 +1231,18 @@ class FinanceModuleService {
 
     const financial = await financialSummaryService.getReports?.(query).catch(() => null);
 
+    let moduleReports = null;
+    try {
+      const legacyReportsFacade = require('./reports/legacyReportsFacade');
+      const enriched = await legacyReportsFacade.getFinancialReports(query, {
+        actorUserId: actor?.id || null,
+        includeModuleKpis: true,
+      });
+      moduleReports = enriched.moduleReports || null;
+    } catch {
+      moduleReports = null;
+    }
+
     return {
       revenue: {
         total: tracker.metrics.totalRevenue,
@@ -1205,6 +1255,7 @@ class FinanceModuleService {
       paymentMethods: dashboard.charts.paymentMethodBreakdown,
       commission,
       financial,
+      moduleReports,
       generatedAt: new Date().toISOString(),
       exportFormats: ['csv', 'excel', 'pdf'],
     };

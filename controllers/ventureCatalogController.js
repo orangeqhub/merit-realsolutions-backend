@@ -20,17 +20,44 @@ function formatCatalogRow(row, stats = null) {
     id: plain.refId,
     refId: plain.refId,
     name: plain.name,
-    code: plain.code,
+    projectCode: plain.code || meta.projectCode || null,
+    code: plain.code || meta.projectCode || null, // legacy alias (API BC)
     state: plain.state,
     district: plain.district,
     city: plain.city,
-    locality: plain.locality,
-    propertyType: plain.propertyType,
-    basePrice: plain.basePrice != null ? Number(plain.basePrice) : null,
-    currentPrice: plain.currentPrice != null ? Number(plain.currentPrice) : null,
-    status: plain.isActive ? (meta.status || 'Active') : 'Inactive',
-    image: meta.image || meta.bannerImage || meta.thumbnail || meta.banner || null,
-    description: meta.description || meta.shortDescription || null,
+    village: plain.locality || meta.village || null,
+    locality: plain.locality || meta.village || null, // legacy alias (API BC)
+    projectType: plain.propertyType || meta.projectType || null,
+    propertyType: plain.propertyType || meta.projectType || null, // legacy alias (API BC)
+    pricePerSqYard: plain.pricePerSqYard != null
+      ? Number(plain.pricePerSqYard)
+      : (meta.pricePerSqYard != null ? Number(meta.pricePerSqYard) : null),
+    basePrice: plain.basePrice != null ? Number(plain.basePrice) : null, // legacy alias
+    currentPrice: plain.currentPrice != null ? Number(plain.currentPrice) : null, // legacy alias
+    registrationCharges: plain.registrationCharges != null
+      ? Number(plain.registrationCharges)
+      : null,
+    maintenanceCharges: plain.maintenanceCharges != null
+      ? Number(plain.maintenanceCharges)
+      : null,
+    developmentCharges: plain.maintenanceCharges != null
+      ? Number(plain.maintenanceCharges)
+      : null, // legacy alias
+    priceVisibility: plain.priceVisibility || meta.priceVisibility || 'PUBLIC',
+    status: plain.lifecycleStatus
+      || (plain.isActive ? (meta.status || 'Active') : 'Inactive'),
+    publishStatus: plain.publishStatus || meta.publishStatus || null,
+    featured: Boolean(plain.featured ?? meta.featured),
+    showOnWebsite: plain.showOnWebsite !== false && meta.showOnWebsite !== false,
+    displayOrder: Number(plain.displayOrder ?? meta.displayOrder ?? 0) || 0,
+    slug: plain.slug || meta.slug || null,
+    image: plain.cover || plain.banner || meta.cover || meta.image || meta.bannerImage || meta.thumbnail || meta.banner || null,
+    banner: plain.banner || meta.banner || null,
+    cover: plain.cover || meta.cover || meta.thumbnail || null,
+    thumbnail: plain.cover || meta.cover || meta.thumbnail || null, // legacy alias
+    detailedDescription: plain.detailedDescription || meta.detailedDescription || meta.description || null,
+    description: plain.detailedDescription || meta.detailedDescription || meta.description || meta.shortDescription || null, // legacy alias
+    shortDescription: plain.shortDescription || meta.shortDescription || null,
     location: [plain.locality, plain.city, plain.state].filter(Boolean).join(', '),
     totalPlots: plotStats.totalPlots,
     availablePlots: plotStats.availablePlots,
@@ -58,7 +85,7 @@ class VentureCatalogController {
     }
   }
 
-  /** Public website — inventory-backed ventures only. */
+  /** Public website — published catalog ventures (layouts/plots optional). */
   async listWebsite(req, res, next) {
     try {
       const published = await ventureCatalogService.listPublishedForWebsite();
@@ -81,10 +108,27 @@ class VentureCatalogController {
           message: 'Venture not found.',
         });
       }
+
+      const plotInventoryPublicService = require('../services/plotInventory/plotInventoryPublicService');
+      let layouts = [];
+      try {
+        layouts = await plotInventoryPublicService.listLayoutsByVenture(req.params.ventureId);
+      } catch (error) {
+        // Venture can exist without layouts — never fail the detail page.
+        console.warn('[ventureCatalog] layouts for website detail skipped:', error.message);
+        layouts = [];
+      }
+
+      const dto = ventureCatalogService.toWebsiteDto({
+        ...item,
+        layoutCount: layouts.length,
+        layouts,
+      });
+
       return res.json({
         success: true,
         message: 'Venture retrieved.',
-        data: ventureCatalogService.toWebsiteDto(item),
+        data: dto,
       });
     } catch (error) {
       return next(error);
@@ -114,6 +158,21 @@ class VentureCatalogController {
         success: true,
         message: 'Venture deactivated.',
         data: { id: req.params.ventureId },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  /** Drop website catalog rows that Admin no longer has locally. */
+  async reconcileAdmin(req, res, next) {
+    try {
+      const ventureIds = Array.isArray(req.body?.ventureIds) ? req.body.ventureIds : [];
+      const result = await ventureCatalogService.reconcileAdminCatalog(ventureIds);
+      return res.json({
+        success: true,
+        message: 'Venture catalog reconciled with admin.',
+        data: result,
       });
     } catch (error) {
       return next(error);

@@ -19,6 +19,10 @@ const {
   MANUAL_PAYMENT_METHODS,
   AUTO_APPROVE_METHODS,
 } = require('../constants/booking');
+const paymentRuntime = require('./payment/paymentRuntime');
+const paymentEngine = require('./payment/paymentEngine');
+const receiptInstallmentEngine = require('./payment/receiptInstallmentEngine');
+const { resolveCurrentEngineStatus } = require('./payment/paymentTransitions');
 
 function roundMoney(value) {
   return Number(Number(value || 0).toFixed(2));
@@ -29,6 +33,19 @@ function isApprovedStatus(status) {
 }
 
 class InstallmentPaymentService {
+  /** Canonical engines — used by M5 verification. */
+  get engine() {
+    return paymentEngine;
+  }
+
+  get receiptEngine() {
+    return receiptInstallmentEngine;
+  }
+
+  get runtime() {
+    return paymentRuntime;
+  }
+
   formatPayment(payment) {
     const plain = payment.get ? payment.get({ plain: true }) : payment;
     return {
@@ -40,6 +57,7 @@ class InstallmentPaymentService {
       currency: plain.currency,
       paymentMethod: plain.paymentMethod,
       status: plain.status,
+      paymentStatus: plain.paymentStatus || null,
       paymentReference: plain.paymentReference,
       transactionReference: plain.transactionReference || plain.transactionId,
       transactionId: plain.transactionId,
@@ -161,7 +179,7 @@ class InstallmentPaymentService {
     const amount = this.validatePayAmount(payload.amount, remainingBalance);
 
     const paymentMethod = String(payload.paymentMethod || 'CASH').toUpperCase();
-    if (!['RAZORPAY', 'CASH', 'BANK_TRANSFER', 'CHEQUE', 'SIMULATED'].includes(paymentMethod)) {
+    if (!['RAZORPAY', 'CASH', 'BANK_TRANSFER', 'CHEQUE', 'SIMULATED', 'UPI'].includes(paymentMethod)) {
       throw new Error('INVALID_PAYMENT_METHOD');
     }
 
@@ -174,66 +192,85 @@ class InstallmentPaymentService {
       }
     }
 
-    const transaction = await sequelize.transaction();
-    try {
-      const paymentNumber = await paymentRepository.generatePaymentNumber(transaction);
-      const paymentReference = payload.paymentReference || `REF-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const referenceNumber = payload.paymentReference
+      || payload.transactionReference
+      || payload.razorpayPaymentId
+      || `REF-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
-      let status = 'PENDING_APPROVAL';
-      let paidAt = null;
-      let receiptNumber = null;
-      let approvedByUserId = null;
-      let approvedAt = null;
+    const shouldAutoPost = AUTO_APPROVE_METHODS.includes(paymentMethod)
+      && payload.autoApprove !== false
+      && !(paymentMethod === 'RAZORPAY' && !payload.razorpayPaymentId && !payload.simulate);
 
-      if (AUTO_APPROVE_METHODS.includes(paymentMethod) && payload.autoApprove !== false) {
-        if (paymentMethod === 'RAZORPAY' && !payload.razorpayPaymentId && !payload.simulate) {
-          status = 'INITIATED';
-        } else {
-          status = 'APPROVED';
-          paidAt = new Date();
-          receiptNumber = await paymentRepository.generateReceiptNumber(transaction);
-          approvedAt = new Date();
-        }
+    return paymentRuntime.runInTransaction(null, async (transaction) => {
+      if (shouldAutoPost) {
+        const settled = await paymentRuntime.recordPostedPayment({
+          bookingId: booking.id,
+          amount,
+          paymentMethod,
+          referenceNumber,
+          remarks: payload.remarks || null,
+          customerId: customerUser?.id || booking.customerUserId || null,
+          metadata: {
+            type: 'INSTALLMENT',
+            proofOfPaymentUrl: payload.proofOfPaymentUrl || null,
+            gatewayPayload: payload.gatewayPayload || {},
+            transactionReference: payload.transactionReference || null,
+          },
+          allocate: { mode: 'FIFO' },
+          actorUserId: customerUser?.id || null,
+          verificationNotes: 'Auto-approved payment verified',
+          reason: 'Auto-approved payment posted',
+          transaction,
+        });
+
+        // BC side-effects (non-ledger)
+        await this.applyApprovedPaymentSideEffects(
+          booking.id,
+          settled.payment.id,
+          transaction
+        );
+
+        const refreshed = await paymentRepository.findById(settled.payment.id, { transaction });
+        return {
+          payment: this.formatPayment(refreshed),
+          summary: await this.getPaymentSummary(booking.bookingNumber),
+          requiresApproval: false,
+          receipt: settled.receipt
+            ? { id: settled.receipt.id, receiptNumber: settled.receipt.receiptNumber }
+            : null,
+        };
       }
 
-      const payment = await paymentRepository.create({
+      // Pending verification path (manual methods)
+      const created = await paymentEngine.createPayment({
         bookingId: booking.id,
-        paymentNumber,
         amount,
-        currency: 'INR',
         paymentMethod,
-        status,
-        paymentReference,
-        transactionReference: payload.transactionReference || payload.razorpayPaymentId || null,
-        transactionId: payload.razorpayPaymentId || payload.transactionId || null,
-        proofOfPaymentUrl: payload.proofOfPaymentUrl || null,
-        receiptNumber,
-        submittedByUserId: customerUser?.id || null,
-        approvedByUserId,
-        approvedAt,
-        paidAt,
-        gatewayPayload: payload.gatewayPayload || {},
-      }, transaction);
+        referenceNumber,
+        remarks: payload.remarks || null,
+        customerId: customerUser?.id || booking.customerUserId || null,
+        metadata: {
+          type: 'INSTALLMENT',
+          proofOfPaymentUrl: payload.proofOfPaymentUrl || null,
+          gatewayPayload: payload.gatewayPayload || {},
+        },
+      }, { actorUserId: customerUser?.id || null, transaction });
 
-      if (status === 'APPROVED') {
-        await this.applyApprovedPayment(booking.id, payment.id, transaction);
-      } else if (status === 'PENDING_APPROVAL') {
-        const entity = await this.loadPropertyForBooking(booking);
-        await paymentSyncService.syncPaymentSubmitted(booking, payment, entity, transaction);
-      }
+      const pending = await paymentEngine.submitForVerification(created.id, {
+        actorUserId: customerUser?.id || null,
+        transaction,
+      });
 
-      await transaction.commit();
+      const entity = await this.loadPropertyForBooking(booking);
+      await paymentSyncService.syncPaymentSubmitted(booking, pending, entity, transaction);
 
-      const refreshed = await paymentRepository.findById(payment.id);
+      const refreshed = await paymentRepository.findById(pending.id, { transaction });
       return {
         payment: this.formatPayment(refreshed),
         summary: await this.getPaymentSummary(booking.bookingNumber),
-        requiresApproval: status === 'PENDING_APPROVAL',
+        requiresApproval: true,
       };
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
-    }
+    });
   }
 
   async initiateRazorpay(payload, customerUser = null) {
@@ -243,28 +280,43 @@ class InstallmentPaymentService {
 
     const eligibility = await paymentEligibilityService.assertCanPay(booking, customerUser);
     const amount = this.validatePayAmount(payload.amount, eligibility.remainingAmount);
-    const paymentNumber = await paymentRepository.generatePaymentNumber();
     const orderId = `order_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
-    const payment = await paymentRepository.create({
+    const payment = await paymentEngine.createPayment({
       bookingId: booking.id,
-      paymentNumber,
       amount,
-      currency: 'INR',
+      paymentMethod: 'UPI',
+      referenceNumber: orderId,
+      remarks: 'Razorpay order initiated',
+      customerId: customerUser?.id || booking.customerUserId || null,
+      metadata: {
+        type: 'RAZORPAY_ORDER',
+        legacyMethod: 'RAZORPAY',
+        gatewayPayload: {
+          provider: process.env.RAZORPAY_KEY_ID ? 'RAZORPAY' : 'SIMULATED',
+          orderId,
+          amount: Math.round(amount * 100),
+          currency: 'INR',
+        },
+      },
+    }, { actorUserId: customerUser?.id || null });
+
+    // Preserve legacy gateway fields on payment row for BC readers
+    await payment.update({
       paymentMethod: 'RAZORPAY',
-      status: 'INITIATED',
       paymentReference: orderId,
-      submittedByUserId: customerUser?.id || null,
       gatewayPayload: {
         provider: process.env.RAZORPAY_KEY_ID ? 'RAZORPAY' : 'SIMULATED',
         orderId,
         amount: Math.round(amount * 100),
         currency: 'INR',
       },
+      submittedByUserId: customerUser?.id || null,
     });
 
+    const refreshed = await payment.reload();
     return {
-      payment: this.formatPayment(payment),
+      payment: this.formatPayment(refreshed),
       gateway: {
         provider: process.env.RAZORPAY_KEY_ID ? 'RAZORPAY' : 'SIMULATED',
         keyId: process.env.RAZORPAY_KEY_ID || null,
@@ -272,8 +324,8 @@ class InstallmentPaymentService {
         amount: roundMoney(amount),
         amountPaise: Math.round(amount * 100),
         currency: 'INR',
-        paymentId: payment.id,
-        paymentNumber: payment.paymentNumber,
+        paymentId: refreshed.id,
+        paymentNumber: refreshed.paymentNumber,
       },
     };
   }
@@ -284,23 +336,22 @@ class InstallmentPaymentService {
     const booking = await bookingRepository.findById(payment.bookingId);
     if (!booking) throw new Error('BOOKING_NOT_FOUND');
     if (customerUser && booking.customerUserId !== customerUser.id) throw new Error('FORBIDDEN');
-    if (isApprovedStatus(payment.status)) {
-      return { payment: this.formatPayment(payment), summary: await this.getPaymentSummary(booking.bookingNumber) };
+    if (isApprovedStatus(payment.status) || resolveCurrentEngineStatus(payment) === 'POSTED') {
+      return {
+        payment: this.formatPayment(payment),
+        summary: await this.getPaymentSummary(booking.bookingNumber),
+      };
     }
 
-    const transaction = await sequelize.transaction();
-    try {
-      const receiptNumber = payment.receiptNumber
-        || await paymentRepository.generateReceiptNumber(transaction);
-      const razorpayPaymentId = payload.razorpayPaymentId || payload.transactionId || `rzp_${Date.now()}`;
+    const razorpayPaymentId = payload.razorpayPaymentId
+      || payload.transactionId
+      || `rzp_${Date.now()}`;
 
-      await paymentRepository.updateById(payment.id, {
-        status: 'APPROVED',
+    return paymentRuntime.runInTransaction(null, async (transaction) => {
+      await payment.update({
         transactionReference: razorpayPaymentId,
         transactionId: razorpayPaymentId,
-        receiptNumber,
-        paidAt: new Date(),
-        approvedAt: new Date(),
+        referenceNumber: payment.referenceNumber || razorpayPaymentId,
         gatewayPayload: {
           ...(payment.gatewayPayload || {}),
           verifiedAt: new Date().toISOString(),
@@ -308,81 +359,72 @@ class InstallmentPaymentService {
           razorpayOrderId: payload.razorpayOrderId || payment.paymentReference,
           razorpaySignature: payload.razorpaySignature || null,
         },
-      }, transaction);
+      }, { transaction });
 
-      await this.applyApprovedPayment(booking.id, payment.id, transaction);
-      await transaction.commit();
+      const settled = await paymentRuntime.approveAndSettle(payment.id, {
+        actorUserId: customerUser?.id || null,
+        reason: 'Razorpay verified',
+        verificationNotes: 'Razorpay payment verified',
+        allocate: { mode: 'FIFO' },
+        transaction,
+      });
 
-      const refreshed = await paymentRepository.findById(payment.id);
+      await this.applyApprovedPaymentSideEffects(booking.id, settled.payment.id, transaction);
+
+      const refreshed = await paymentRepository.findById(settled.payment.id, { transaction });
       return {
         payment: this.formatPayment(refreshed),
         summary: await this.getPaymentSummary(booking.bookingNumber),
       };
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
-    }
+    });
   }
 
-  async applyApprovedPayment(bookingId, paymentId, transaction) {
+  /**
+   * Post-ledger BC side-effects only — never updates Booking money columns.
+   * Booking totals come from paymentEngine.postPayment → applyPaymentPosted.
+   */
+  async applyApprovedPaymentSideEffects(bookingId, paymentId, transaction) {
     const booking = await bookingRepository.findById(bookingId, transaction);
     const payment = await paymentRepository.findById(paymentId, { transaction });
     if (!booking || !payment) throw new Error('RECORD_NOT_FOUND');
 
-    const totalPaid = await paymentRepository.sumApprovedByBookingId(bookingId, transaction);
     const propertyPrice = roundMoney(booking.propertyPrice || booking.totalAmount);
+    const totalPaid = roundMoney(booking.totalPaid || 0);
     const remainingBalance = roundMoney(Math.max(propertyPrice - totalPaid, 0));
     const settings = await bookingSettingRepository.getSettings();
+    const entity = await this.loadPropertyForBooking(booking);
+
+    // Property entity BC only (not Plot inventory — Plot stays via Booking/Plot facades)
+    if (booking.entityType === 'PROPERTY' && totalPaid > 0) {
+      await propertyRepository.updateById(booking.entityId, { status: 'RESERVED' }, transaction);
+    }
+
+    // Reservation expiry BC when partially paid
     const reservationPercent = Number(settings.bookingAmountPercent) || 10;
     const minimumReservation = roundMoney((propertyPrice * reservationPercent) / 100);
-
-    const updates = {
-      totalPaid,
-      remainingBalance,
-      propertyPrice,
-    };
-
-    if (!booking.paidAt) updates.paidAt = payment.paidAt || new Date();
-
-    let nextStatus = booking.status;
-    let propertyStatus = null;
-
-    if (totalPaid <= 0) {
-      nextStatus = 'PAYMENT_PENDING';
-    } else if (remainingBalance <= 0) {
-      nextStatus = 'FULLY_PAID';
-      propertyStatus = 'RESERVED';
-    } else if (totalPaid >= minimumReservation) {
-      nextStatus = 'PARTIALLY_PAID';
-      propertyStatus = 'RESERVED';
-      if (!booking.reservationExpiresAt && !booking.expiresAt) {
-        const reservationExpiresAt = new Date();
-        reservationExpiresAt.setDate(
-          reservationExpiresAt.getDate() + Number(settings.bookingValidityDays || 15)
-        );
-        updates.reservationExpiresAt = reservationExpiresAt;
-        updates.expiresAt = reservationExpiresAt;
-      }
-    } else {
-      nextStatus = 'RESERVED';
-      propertyStatus = 'RESERVED';
-    }
-
-    if (booking.status === 'PAYMENT_PENDING' && totalPaid > 0 && totalPaid < minimumReservation) {
-      nextStatus = 'RESERVED';
-      propertyStatus = 'RESERVED';
-    }
-
-    updates.status = nextStatus;
-    await bookingRepository.updateById(bookingId, updates, transaction);
-
-    if (booking.entityType === 'PROPERTY' && propertyStatus) {
-      await propertyRepository.updateById(booking.entityId, { status: propertyStatus }, transaction);
+    if (
+      totalPaid >= minimumReservation
+      && remainingBalance > 0
+      && !booking.reservationExpiresAt
+      && !booking.expiresAt
+    ) {
+      const reservationExpiresAt = new Date();
+      reservationExpiresAt.setDate(
+        reservationExpiresAt.getDate() + Number(settings.bookingValidityDays || 15)
+      );
+      await bookingRepository.updateById(bookingId, {
+        reservationExpiresAt,
+        expiresAt: reservationExpiresAt,
+        paidAt: booking.paidAt || payment.paidAt || new Date(),
+      }, transaction);
+    } else if (!booking.paidAt && totalPaid > 0) {
+      await bookingRepository.updateById(bookingId, {
+        paidAt: payment.paidAt || new Date(),
+      }, transaction);
     }
 
     const refreshedBooking = await bookingRepository.findById(bookingId, transaction);
     const refreshedPayment = await paymentRepository.findById(paymentId, { transaction });
-    const entity = await this.loadPropertyForBooking(refreshedBooking);
 
     try {
       await salesLifecycleService.syncPaymentCompleted(refreshedBooking, refreshedPayment, entity);
@@ -390,21 +432,18 @@ class InstallmentPaymentService {
       // non-blocking
     }
 
-    try {
-      await salesCommissionService.generateOnPaymentVerified(
-        refreshedPayment,
-        refreshedBooking,
-        refreshedPayment.approvedByUserId,
-        transaction
-      );
-    } catch {
-      // non-blocking
-    }
+    // Commission generation is owned by CommissionEngineService.  Its listener runs only
+    // after booking completion and a posted/approved payment, never at payment verification.
 
     await this.notifyPaymentApproved(refreshedBooking, refreshedPayment, entity, transaction);
 
     try {
-      await paymentSyncService.syncPaymentApproved(refreshedBooking, refreshedPayment, entity, transaction);
+      await paymentSyncService.syncPaymentApproved(
+        refreshedBooking,
+        refreshedPayment,
+        entity,
+        transaction
+      );
     } catch {
       // Non-blocking workflow sync.
     }
@@ -416,47 +455,89 @@ class InstallmentPaymentService {
     return refreshedBooking;
   }
 
+  /** @deprecated Use applyApprovedPaymentSideEffects — kept for BC name. */
+  async applyApprovedPayment(bookingId, paymentId, transaction) {
+    // Ensure payment is posted via engine before side-effects
+    await paymentRuntime.approveAndSettle(paymentId, {
+      actorUserId: null,
+      reason: 'Legacy applyApprovedPayment',
+      transaction,
+      allocate: { mode: 'FIFO' },
+    });
+    return this.applyApprovedPaymentSideEffects(bookingId, paymentId, transaction);
+  }
+
   async approvePayment(paymentId, adminUser, remarks = null) {
     const payment = await paymentRepository.findByIdWithDetails(paymentId);
     if (!payment) throw new Error('PAYMENT_NOT_FOUND');
-    if (payment.status !== 'PENDING_APPROVAL') throw new Error('PAYMENT_NOT_PENDING');
 
-    const transaction = await sequelize.transaction();
-    try {
-      const receiptNumber = await paymentRepository.generateReceiptNumber(transaction);
-      await paymentRepository.updateById(payment.id, {
-        status: 'APPROVED',
-        receiptNumber,
-        paidAt: new Date(),
-        approvedAt: new Date(),
-        approvedByUserId: adminUser.id,
-        adminRemarks: remarks || payment.adminRemarks,
-      }, transaction);
-
-      await this.applyApprovedPayment(payment.bookingId, payment.id, transaction);
-      await transaction.commit();
-
-      return paymentRepository.findByIdWithDetails(payment.id);
-    } catch (error) {
-      await transaction.rollback();
-      throw error;
+    const engineStatus = resolveCurrentEngineStatus(payment);
+    const legacyPending = payment.status === 'PENDING_APPROVAL'
+      || engineStatus === 'PENDING_VERIFICATION'
+      || engineStatus === 'CREATED'
+      || engineStatus === 'VERIFIED';
+    if (!legacyPending && engineStatus !== 'APPROVED') {
+      if (engineStatus === 'POSTED' || isApprovedStatus(payment.status)) {
+        return paymentRepository.findByIdWithDetails(payment.id);
+      }
+      throw new Error('PAYMENT_NOT_PENDING');
     }
+
+    return paymentRuntime.runInTransaction(null, async (transaction) => {
+      if (remarks) {
+        await payment.update({ adminRemarks: remarks }, { transaction });
+      }
+
+      const settled = await paymentRuntime.approveAndSettle(payment.id, {
+        actorUserId: adminUser?.id || null,
+        reason: remarks || 'Payment approved by admin',
+        verificationNotes: remarks || 'Admin verified',
+        allocate: { mode: 'FIFO' },
+        transaction,
+      });
+
+      await this.applyApprovedPaymentSideEffects(
+        settled.payment.bookingId,
+        settled.payment.id,
+        transaction
+      );
+
+      return paymentRepository.findByIdWithDetails(settled.payment.id);
+    });
   }
 
   async rejectPayment(paymentId, adminUser, remarks = null) {
     const payment = await paymentRepository.findByIdWithDetails(paymentId);
     if (!payment) throw new Error('PAYMENT_NOT_FOUND');
-    if (payment.status !== 'PENDING_APPROVAL') throw new Error('PAYMENT_NOT_PENDING');
 
-    await paymentRepository.updateById(payment.id, {
-      status: 'REJECTED',
-      rejectedAt: new Date(),
-      rejectedByUserId: adminUser.id,
-      adminRemarks: remarks || 'Payment rejected by admin.',
+    const engineStatus = resolveCurrentEngineStatus(payment);
+    const rejectable = ['CREATED', 'PENDING_VERIFICATION', 'VERIFIED'].includes(engineStatus)
+      || payment.status === 'PENDING_APPROVAL';
+    if (!rejectable) throw new Error('PAYMENT_NOT_PENDING');
+
+    await paymentRuntime.runInTransaction(null, async (transaction) => {
+      let current = payment;
+      if (engineStatus === 'CREATED') {
+        current = await paymentEngine.submitForVerification(payment.id, {
+          actorUserId: adminUser?.id || null,
+          transaction,
+        });
+      }
+      await paymentEngine.rejectPayment(current.id, {
+        actorUserId: adminUser?.id || null,
+        reason: remarks || 'Payment rejected by admin.',
+        transaction,
+      });
+      if (remarks) {
+        await current.update({
+          adminRemarks: remarks || 'Payment rejected by admin.',
+        }, { transaction });
+      }
     });
 
     const booking = await bookingRepository.findById(payment.bookingId);
     const entity = booking ? await this.loadPropertyForBooking(booking) : null;
+    const refreshed = await paymentRepository.findByIdWithDetails(payment.id);
 
     if (booking?.customerUserId) {
       await appNotificationService.notify({
@@ -469,21 +550,21 @@ class InstallmentPaymentService {
         priority: 'HIGH',
         entityType: 'PAYMENT',
         entityId: payment.id,
-          metadata: {
-            paymentNumber: payment.paymentNumber,
-            bookingNumber: booking.bookingNumber,
-            customerUserId: booking.customerUserId,
-          },
+        metadata: {
+          paymentNumber: payment.paymentNumber,
+          bookingNumber: booking.bookingNumber,
+          customerUserId: booking.customerUserId,
+        },
       });
     }
 
     try {
-      await paymentSyncService.syncPaymentRejected(booking, payment, entity, remarks);
+      await paymentSyncService.syncPaymentRejected(booking, refreshed, entity, remarks);
     } catch {
       // Non-blocking workflow sync.
     }
 
-    return paymentRepository.findByIdWithDetails(payment.id);
+    return refreshed;
   }
 
   async formatPaymentListItem(row, installmentNumber = null) {

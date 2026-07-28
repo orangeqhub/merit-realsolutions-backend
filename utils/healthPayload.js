@@ -3,6 +3,7 @@
 function buildHealthPayload(serverState) {
   const applicationState = serverState.getApplicationState();
   const status = applicationState.toLowerCase();
+  const databaseStatus = serverState.databaseConnected ? 'connected' : 'pending';
 
   let message = serverState.error;
   if (!message) {
@@ -13,7 +14,7 @@ function buildHealthPayload(serverState) {
 
   return {
     success: applicationState === 'READY',
-    status,
+    status: applicationState === 'READY' ? 'healthy' : status,
     applicationState,
     message,
     phase: serverState.phase,
@@ -24,9 +25,10 @@ function buildHealthPayload(serverState) {
     readyAt: serverState.readyAt,
     uptimeSeconds: serverState.getUptimeSeconds(),
     timestamp: new Date().toISOString(),
-    database: {
+    database: databaseStatus,
+    databaseDetails: {
       connected: serverState.databaseConnected,
-      status: serverState.databaseConnected ? 'connected' : 'pending',
+      status: databaseStatus,
     },
     migrations: {
       status: serverState.migrationsComplete ? 'complete' : 'pending',
@@ -42,9 +44,7 @@ function healthHandler(req, res, serverState) {
   const payload = buildHealthPayload(serverState);
   const httpStatus = payload.applicationState === 'READY'
     ? 200
-    : payload.applicationState === 'FAILED'
-      ? 503
-      : 503;
+    : 503;
   return res.status(httpStatus).json(payload);
 }
 

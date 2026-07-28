@@ -2,13 +2,26 @@
 
 const PLOT_STATUSES = ['Available', 'Reserved', 'Booked', 'Registered', 'Sold', 'Blocked'];
 
+function normalizeStatusLabel(value) {
+  const key = String(value || 'Available').trim().toLowerCase();
+  const map = {
+    available: 'Available',
+    reserved: 'Reserved',
+    booked: 'Booked',
+    registered: 'Registered',
+    sold: 'Sold',
+    blocked: 'Blocked',
+  };
+  return map[key] || (PLOT_STATUSES.includes(value) ? value : 'Available');
+}
+
 function countByStatus(plots = []) {
   const counts = {};
   PLOT_STATUSES.forEach((status) => {
     counts[status] = 0;
   });
   plots.forEach((plot) => {
-    const status = plot.status || 'Available';
+    const status = normalizeStatusLabel(plot.status);
     if (counts[status] !== undefined) counts[status] += 1;
   });
   return counts;

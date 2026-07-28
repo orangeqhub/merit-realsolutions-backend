@@ -59,6 +59,12 @@ module.exports = (sequelize, DataTypes) => {
     },
     preferredSiteVisitDate: DataTypes.DATEONLY,
     preferredTime: DataTypes.STRING,
+    vehiclePreference: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'COMPANY' },
+    pickupAddress: DataTypes.TEXT,
+    pickupLandmark: DataTypes.STRING,
+    selfArrangementConfirmed: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    expectedArrivalTime: DataTypes.STRING,
+    transportRemarks: DataTypes.TEXT,
     additionalNotes: DataTypes.TEXT,
     assignmentSource: DataTypes.STRING,
     status: {

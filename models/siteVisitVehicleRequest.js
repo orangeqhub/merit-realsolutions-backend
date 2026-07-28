@@ -24,6 +24,9 @@ module.exports = (sequelize, DataTypes) => {
     numberOfVisitors: { type: DataTypes.INTEGER, defaultValue: 1 },
     specialInstructions: DataTypes.TEXT,
     remarks: DataTypes.TEXT,
+    vehiclePreference: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'COMPANY' },
+    selfArrangementConfirmed: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    expectedArrivalTime: DataTypes.STRING,
     status: {
       type: DataTypes.STRING(32),
       allowNull: false,

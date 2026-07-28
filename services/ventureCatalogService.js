@@ -8,6 +8,7 @@ const {
   PlotInventoryPlot,
   PlotLayoutConfiguration,
 } = require('../models');
+const { extractLayoutMarketing } = require('./plotInventory/layoutPublicSupport');
 
 function trimText(value) {
   const text = String(value == null ? '' : value).trim();
@@ -32,11 +33,22 @@ const AMENITY_LABELS = {
   joggingTrack: 'Jogging Track',
 };
 
+function isPlaceholderMedia(value) {
+  if (!value || typeof value !== 'string') return true;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('blob:')) return true;
+  if (trimmed.includes('ui-avatars.com')) return true;
+  if (trimmed.includes('placeholder')) return true;
+  if (trimmed.includes('via.placeholder')) return true;
+  return false;
+}
+
 function isUsableMedia(value) {
   if (!value || typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('blob:')) return false;
+  if (isPlaceholderMedia(trimmed)) return false;
   return true;
 }
 
@@ -206,26 +218,205 @@ class VentureCatalogService {
     return normalizeKey(value);
   }
 
-  mapVentureRecord(item) {
+  toDecimal(value) {
+    if (value == null || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  toBool(value, fallback = false) {
+    if (value === true || value === 'true' || value === 1 || value === '1') return true;
+    if (value === false || value === 'false' || value === 0 || value === '0') return false;
+    return fallback;
+  }
+
+  slugify(value) {
+    return String(value || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 180) || null;
+  }
+
+  /**
+   * Normalize Admin / seed payloads into typed columns + lean metadata.
+   * Incoming legacy aliases are accepted here (API boundary).
+   * Metadata stores Phase 1 names + non-column extras only (no dual-write aliases).
+   * Legacy DB columns (code, locality, propertyType, basePrice, currentPrice) remain populated for schema BC.
+   */
+  mapVentureRecord(item = {}) {
+    const priorMeta = item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+    const refId = trimText(item.id || item.refId);
+    const name = trimText(item.name);
+
+    const projectType = trimText(item.projectType || item.propertyType) || null;
+    const village = trimText(item.village || item.locality || item.cityVillage) || null;
+    const pricePerSqYard = this.toDecimal(
+      item.pricePerSqYard ?? item.currentPrice ?? item.basePrice ?? priorMeta.pricePerSqYard
+    );
+    const registrationCharges = this.toDecimal(
+      item.registrationCharges ?? priorMeta.registrationCharges
+    );
+    const maintenanceCharges = this.toDecimal(
+      item.maintenanceCharges ?? item.developmentCharges ?? priorMeta.maintenanceCharges ?? priorMeta.developmentCharges
+    );
+
+    const shortDescription = trimText(item.shortDescription ?? priorMeta.shortDescription);
+    const detailedDescription = trimText(
+      item.detailedDescription ?? item.description ?? priorMeta.detailedDescription ?? priorMeta.description
+    );
+    const cover = trimText(
+      (isUsableMedia(item.cover) && item.cover)
+      || (isUsableMedia(item.thumbnail) && item.thumbnail)
+      || (isUsableMedia(priorMeta.cover) && priorMeta.cover)
+      || (isUsableMedia(priorMeta.thumbnail) && priorMeta.thumbnail)
+      || null
+    );
+    const banner = trimText(
+      (isUsableMedia(item.banner) && item.banner)
+      || (isUsableMedia(priorMeta.banner) && priorMeta.banner)
+      || cover
+      || null
+    );
+    const brochure = trimText(
+      (isUsableMedia(item.brochure) && item.brochure)
+      || (isUsableMedia(priorMeta.brochure) && priorMeta.brochure)
+      || null
+    );
+    const introVideo = trimText(
+      (isUsableMedia(item.introVideo) && item.introVideo)
+      || (isUsableMedia(priorMeta.introVideo) && priorMeta.introVideo)
+      || null
+    );
+
+    const lifecycleStatus = trimText(item.status || item.lifecycleStatus || priorMeta.status) || 'Draft';
+    let publishStatus = trimText(item.publishStatus || priorMeta.publishStatus);
+    if (!publishStatus) {
+      if (lifecycleStatus === 'Draft') publishStatus = 'DRAFT';
+      else if (lifecycleStatus === 'Inactive') publishStatus = 'UNPUBLISHED';
+      else publishStatus = 'PUBLISHED';
+    }
+    publishStatus = String(publishStatus).toUpperCase();
+
+    const showOnWebsite = item.showOnWebsite != null
+      ? this.toBool(item.showOnWebsite, true)
+      : (priorMeta.showOnWebsite != null ? this.toBool(priorMeta.showOnWebsite, true) : true);
+    const featured = item.featured != null
+      ? this.toBool(item.featured, false)
+      : this.toBool(priorMeta.featured, false);
+    const displayOrder = Number(item.displayOrder ?? priorMeta.displayOrder ?? 0) || 0;
+    const priceVisibility = trimText(item.priceVisibility || priorMeta.priceVisibility) || 'PUBLIC';
+    const slug = trimText(item.slug || priorMeta.slug) || this.slugify(name) || refId;
+    const country = trimText(item.country || priorMeta.country) || 'India';
+    const address = trimText(item.address ?? priorMeta.address);
+    const landmark = trimText(item.landmark ?? priorMeta.landmark);
+    const mapUrl = trimText(item.mapUrl ?? priorMeta.mapUrl);
+    const latitude = trimText(item.latitude ?? priorMeta.latitude);
+    const longitude = trimText(item.longitude ?? priorMeta.longitude);
+    const launchDate = trimText(item.launchDate ?? priorMeta.launchDate);
+    const possessionDate = trimText(item.possessionDate ?? priorMeta.possessionDate);
+    const projectCode = trimText(item.projectCode || item.code || item.shortName || priorMeta.projectCode || priorMeta.code);
+    const developer = trimText(item.developer ?? priorMeta.developer);
+    const metaTitle = trimText(item.metaTitle ?? priorMeta.metaTitle);
+    const metaDescription = trimText(item.metaDescription ?? priorMeta.metaDescription);
+    const keywords = trimText(item.keywords ?? priorMeta.keywords);
+
+    const gallery = Array.isArray(item.gallery) && item.gallery.length
+      ? uniqueMedia(item.gallery)
+      : uniqueMedia(priorMeta.gallery || []);
+
+    const introVideos = introVideo
+      ? uniqueMedia([introVideo, ...(Array.isArray(item.videos) ? item.videos : (priorMeta.videos || []))])
+      : uniqueMedia(item.videos || priorMeta.videos || []);
+
+    const logo = isUsableMedia(item.logo)
+      ? trimText(item.logo)
+      : (isUsableMedia(priorMeta.logo) ? trimText(priorMeta.logo) : null);
+
+    // Non-column extras only — do not mirror typed Phase 1 columns or legacy aliases.
+    const metadata = {
+      developer,
+      projectCode,
+      projectType,
+      village,
+      amenities: item.amenities != null ? item.amenities : priorMeta.amenities,
+      dtcp: item.dtcp ?? priorMeta.dtcp,
+      rera: item.rera ?? priorMeta.rera,
+      approval: item.approval ?? priorMeta.approval,
+      approvalType: item.approvalType ?? priorMeta.approvalType ?? item.approval ?? priorMeta.approval,
+      approvalNumber: item.approvalNumber ?? priorMeta.approvalNumber,
+      approvalDate: item.approvalDate ?? priorMeta.approvalDate,
+      registration: item.registration ?? priorMeta.registration,
+      logo,
+      layoutPlan: isUsableMedia(item.layoutPlan || priorMeta.layoutPlan)
+        ? trimText(item.layoutPlan || priorMeta.layoutPlan)
+        : null,
+      masterPlan: isUsableMedia(item.masterPlan || priorMeta.masterPlan)
+        ? trimText(item.masterPlan || priorMeta.masterPlan)
+        : null,
+      gallery,
+      videos: introVideos,
+      landmarks: item.landmarks != null ? item.landmarks : priorMeta.landmarks,
+      documents: item.documents != null ? item.documents : priorMeta.documents,
+      specifications: item.specifications != null ? item.specifications : priorMeta.specifications,
+      nearbyPlaces: item.nearbyPlaces != null ? item.nearbyPlaces : priorMeta.nearbyPlaces,
+      contact: item.contact != null ? item.contact : priorMeta.contact,
+      shortName: trimText(item.shortName ?? priorMeta.shortName),
+      totalArea: item.totalArea ?? priorMeta.totalArea,
+      highlights: item.highlights != null ? item.highlights : priorMeta.highlights,
+      syncedFromAdmin: true,
+      source: 'admin',
+      ignoreSeedProfile: false,
+    };
+
+    const isActive = lifecycleStatus !== 'Inactive'
+      && publishStatus !== 'UNPUBLISHED'
+      && item.isActive !== false
+      && priorMeta.isActive !== false;
+
     return {
-      refId: item.id || item.refId,
-      name: item.name,
-      code: item.code || item.shortName || null,
-      state: item.state || '—',
-      district: item.district || null,
-      city: item.city || null,
-      locality: item.village || item.locality || null,
-      propertyType: item.propertyType || null,
-      basePrice: item.basePrice || item.pricePerSqYard || null,
-      currentPrice: item.currentPrice || item.pricePerSqYard || item.basePrice || null,
-      isActive: item.status !== 'Inactive' && item.isActive !== false,
-      metadata: {
-        ...(item.metadata && typeof item.metadata === 'object' ? item.metadata : {}),
-        ...item,
-        syncedFromAdmin: true,
-        source: 'admin',
-        ignoreSeedProfile: false,
-      },
+      refId,
+      name,
+      // Legacy typed columns (schema BC — populated from Phase 1 names)
+      code: projectCode,
+      state: trimText(item.state) || '—',
+      district: trimText(item.district) || null,
+      city: trimText(item.city) || null,
+      locality: village,
+      propertyType: projectType,
+      basePrice: pricePerSqYard,
+      currentPrice: pricePerSqYard,
+      isActive,
+      // Phase 1 typed columns
+      country,
+      address,
+      landmark,
+      mapUrl,
+      latitude,
+      longitude,
+      launchDate: launchDate || null,
+      possessionDate: possessionDate || null,
+      shortDescription,
+      detailedDescription,
+      pricePerSqYard,
+      registrationCharges,
+      maintenanceCharges,
+      priceVisibility,
+      lifecycleStatus,
+      publishStatus,
+      featured,
+      showOnWebsite,
+      displayOrder,
+      slug,
+      metaTitle,
+      metaDescription,
+      keywords,
+      banner,
+      cover,
+      brochure,
+      introVideo,
+      metadata,
     };
   }
 
@@ -292,8 +483,33 @@ class VentureCatalogService {
       throw error;
     }
 
-    const payload = this.mapVentureRecord({ ...venture, id: refId, name, refId });
     const existing = await CompanyVenture.findOne({ where: { refId }, transaction });
+    const existingPlain = existing?.get ? existing.get({ plain: true }) : (existing || null);
+    const priorMeta = existingPlain?.metadata && typeof existingPlain.metadata === 'object'
+      ? existingPlain.metadata
+      : {};
+
+    // Preserve durable media already stored on columns when the client omits them
+    // (common on publish-only / text-only edits after images were uploaded earlier).
+    const incomingGallery = Array.isArray(venture.gallery) ? venture.gallery : null;
+    const priorGallery = Array.isArray(priorMeta.gallery) ? priorMeta.gallery : [];
+    const mergedGallery = incomingGallery && incomingGallery.length
+      ? incomingGallery
+      : priorGallery;
+
+    const payload = this.mapVentureRecord({
+      ...venture,
+      id: refId,
+      name,
+      refId,
+      metadata: priorMeta,
+      banner: venture.banner || existingPlain?.banner || priorMeta.banner || null,
+      cover: venture.cover || venture.thumbnail || existingPlain?.cover || priorMeta.cover || priorMeta.thumbnail || null,
+      brochure: venture.brochure || existingPlain?.brochure || priorMeta.brochure || null,
+      introVideo: venture.introVideo || existingPlain?.introVideo || priorMeta.introVideo || null,
+      gallery: mergedGallery,
+      logo: isUsableMedia(venture.logo) ? venture.logo : (isUsableMedia(priorMeta.logo) ? priorMeta.logo : null),
+    });
 
     if (existing) {
       await existing.update(payload, { transaction });
@@ -314,8 +530,42 @@ class VentureCatalogService {
   async softDeleteByRef(refId) {
     const row = await this.findByRef(refId);
     if (!row) return null;
-    await row.update({ isActive: false });
+    const plain = row.get({ plain: true });
+    const meta = plain.metadata && typeof plain.metadata === 'object' ? { ...plain.metadata } : {};
+    await row.update({
+      isActive: false,
+      lifecycleStatus: 'Inactive',
+      publishStatus: 'UNPUBLISHED',
+      showOnWebsite: false,
+      metadata: {
+        ...meta,
+        syncedFromAdmin: meta.syncedFromAdmin === true,
+        source: meta.source || 'admin',
+      },
+    });
     return row;
+  }
+
+  /**
+   * Remove admin-synced catalog rows that no longer exist in Admin ERP storage.
+   * When allowedRefIds is empty, unpublish all admin-synced ventures on the website.
+   */
+  async reconcileAdminCatalog(allowedRefIds = []) {
+    const allowed = new Set(
+      (allowedRefIds || []).map((id) => String(id || '').trim()).filter(Boolean)
+    );
+    const rows = await CompanyVenture.findAll();
+    let deactivated = 0;
+
+    for (const row of rows) {
+      const plain = row.get({ plain: true });
+      if (!this.isAdminSyncedCatalog(plain)) continue;
+      if (allowed.has(plain.refId)) continue;
+      await this.softDeleteByRef(plain.refId);
+      deactivated += 1;
+    }
+
+    return { deactivated, kept: allowed.size };
   }
 
   /**
@@ -369,21 +619,36 @@ class VentureCatalogService {
     };
 
     // Drop stale seed profile when inventory name diverges and Admin has not synced.
+    // Never wipe durable media/amenities that already exist on the row.
     if (nameChanged && !trusted) {
-      patch.city = null;
-      patch.district = null;
-      patch.locality = null;
-      patch.propertyType = plain.propertyType || null;
-      patch.basePrice = null;
-      patch.currentPrice = null;
-      nextMeta.description = null;
-      nextMeta.shortDescription = null;
-      nextMeta.image = null;
-      nextMeta.banner = null;
-      nextMeta.thumbnail = null;
-      nextMeta.gallery = [];
-      nextMeta.logo = null;
-      nextMeta.ignoreSeedProfile = true;
+      const hasUsableMedia = [
+        nextMeta.banner,
+        nextMeta.cover,
+        nextMeta.thumbnail,
+        nextMeta.image,
+        ...(Array.isArray(nextMeta.gallery) ? nextMeta.gallery : []),
+      ].some((url) => isUsableMedia(url));
+
+      if (!hasUsableMedia) {
+        patch.city = null;
+        patch.district = null;
+        patch.locality = null;
+        patch.propertyType = plain.propertyType || null;
+        patch.basePrice = null;
+        patch.currentPrice = null;
+        patch.cover = null;
+        patch.banner = null;
+        nextMeta.description = null;
+        nextMeta.shortDescription = null;
+        nextMeta.detailedDescription = null;
+        nextMeta.image = null;
+        nextMeta.banner = null;
+        nextMeta.cover = null;
+        nextMeta.thumbnail = null;
+        nextMeta.gallery = [];
+        nextMeta.logo = null;
+        nextMeta.ignoreSeedProfile = true;
+      }
     }
 
     await existing.update(patch, { transaction });
@@ -500,65 +765,227 @@ class VentureCatalogService {
     return names;
   }
 
+  /** Automated module verification fixtures (e.g. VNT-M3-PAY) — never public. */
+  isAutomatedTestRef(refId) {
+    const id = String(refId || '').trim();
+    if (!id) return false;
+    return /^VNT-M\d+-/i.test(id) || /^LYT-M\d+-/i.test(id);
+  }
+
+  /** Only ventures synced from Admin ERP should appear on the public website. */
+  isAdminSyncedCatalog(plain) {
+    if (!plain) return false;
+    const meta = plain.metadata && typeof plain.metadata === 'object' ? plain.metadata : {};
+    return meta.syncedFromAdmin === true || meta.source === 'admin';
+  }
+
   /**
-   * Public website catalog — built from PostgreSQL plot inventory only.
-   * Profile fields (location/images/description) come from company_ventures
-   * only when synced from Admin (not stale seed demodata).
+   * Unpublish automated test / inventory-only catalog rows left by backend verify scripts.
+   */
+  async unpublishNonAdminCatalogRows() {
+    const rows = await CompanyVenture.findAll();
+    let unpublished = 0;
+
+    for (const row of rows) {
+      const plain = row.get({ plain: true });
+      const meta = plain.metadata && typeof plain.metadata === 'object' ? plain.metadata : {};
+      const isTest = this.isAutomatedTestRef(plain.refId);
+      const isAdmin = this.isAdminSyncedCatalog(plain);
+      const isInventoryOrSeed = meta.source === 'inventory' || meta.source === 'seed';
+
+      if (!isTest && (isAdmin || !isInventoryOrSeed)) continue;
+
+      await row.update({
+        isActive: false,
+        lifecycleStatus: 'Inactive',
+        publishStatus: 'UNPUBLISHED',
+        showOnWebsite: false,
+        metadata: {
+          ...meta,
+          showOnWebsite: false,
+          unpublishReason: isTest ? 'automated-test-fixture' : 'non-admin-inventory',
+        },
+      });
+      unpublished += 1;
+    }
+
+    return { unpublished };
+  }
+
+  /**
+   * Whether a company_ventures row should appear on the public website.
+   * Layout / plots are optional — publish flags alone control visibility.
+   */
+  isWebsiteVisible(plain) {
+    if (!plain) return false;
+    if (plain.isActive === false) return false;
+
+    const meta = plain.metadata && typeof plain.metadata === 'object' ? plain.metadata : {};
+    const showOnWebsite = plain.showOnWebsite != null
+      ? plain.showOnWebsite !== false
+      : meta.showOnWebsite !== false;
+    if (!showOnWebsite) return false;
+
+    const publishStatus = String(plain.publishStatus || meta.publishStatus || '').toUpperCase();
+    if (publishStatus === 'UNPUBLISHED' || publishStatus === 'DRAFT') return false;
+
+    if (!publishStatus) {
+      const lifecycle = String(plain.lifecycleStatus || meta.status || 'Active');
+      if (lifecycle === 'Draft' || lifecycle === 'Inactive') return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Public website catalog — Venture is the primary entity.
+   * Published / showOnWebsite catalog rows appear immediately (no Layout/Plot required).
+   * Plot stats and layouts are enrichment only. Inventory-only refs with plots remain for BC.
    */
   async listPublishedForWebsite() {
-    const plotRows = await PlotInventoryPlot.findAll({
-      attributes: ['ventureRef'],
-      where: { ventureRef: { [Op.ne]: null } },
-      raw: true,
+    const catalogRows = await CompanyVenture.findAll({
+      where: { isActive: true },
+      order: [
+        ['displayOrder', 'ASC'],
+        ['name', 'ASC'],
+      ],
     });
 
-    const refs = [...new Set(plotRows.map((row) => row.ventureRef).filter(Boolean))];
-    if (!refs.length) return [];
+    const catalogItems = [];
 
-    const [statsByRef, namesByRef, catalogRows] = await Promise.all([
-      this.getPlotStatsByVentureRefs(refs),
-      this.getInventoryNameByRefs(refs),
-      CompanyVenture.findAll({ where: { refId: { [Op.in]: refs } } }),
+    catalogRows.forEach((row) => {
+      const plain = row.get({ plain: true });
+      if (!this.isWebsiteVisible(plain)) return;
+      if (!this.isAdminSyncedCatalog(plain)) return;
+      if (this.isAutomatedTestRef(plain.refId)) return;
+      catalogItems.push({
+        refId: plain.refId,
+        inventoryName: plain.name,
+        row,
+        plain,
+      });
+    });
+
+    const allRefs = catalogItems.map((item) => item.refId);
+
+    if (!allRefs.length) return [];
+
+    const [statsByRef, namesByRef, layoutRows] = await Promise.all([
+      this.getPlotStatsByVentureRefs(allRefs),
+      this.getInventoryNameByRefs(allRefs),
+      PlotLayoutConfiguration.findAll({
+        where: { ventureRef: { [Op.in]: allRefs } },
+      }),
     ]);
 
-    const catalogByRef = new Map(
-      catalogRows.map((row) => {
-        const plain = row.get({ plain: true });
-        return [plain.refId, { row, plain }];
-      })
-    );
+    const layoutCountByRef = new Map();
+    const layoutMediaByRef = new Map();
+    layoutRows.forEach((row) => {
+      const plain = row.get({ plain: true });
+      if (!plain.ventureRef) return;
+      layoutCountByRef.set(
+        plain.ventureRef,
+        (layoutCountByRef.get(plain.ventureRef) || 0) + 1
+      );
+      const marketing = extractLayoutMarketing(plain);
+      const bucket = layoutMediaByRef.get(plain.ventureRef) || [];
+      [
+        marketing.image,
+        marketing.banner,
+        marketing.thumbnail,
+        ...(Array.isArray(marketing.gallery) ? marketing.gallery : []),
+      ].forEach((url) => {
+        if (isUsableMedia(url)) bucket.push(url.trim());
+      });
+      layoutMediaByRef.set(plain.ventureRef, bucket);
+    });
 
-    return refs
-      .map((refId) => {
-        const stats = statsByRef.get(refId) || emptyStats();
-        if (!stats.totalPlots) return null;
+    const items = catalogItems.map((item) => {
+      const stats = statsByRef.get(item.refId) || emptyStats();
+      const inventoryName = namesByRef.get(item.refId) || item.plain?.name || item.refId;
+      return {
+        ...item,
+        inventoryName,
+        stats,
+        layoutCount: layoutCountByRef.get(item.refId) || 0,
+        layouts: [],
+        layoutMediaFallback: uniqueMedia(layoutMediaByRef.get(item.refId) || []),
+      };
+    });
 
-        const catalog = catalogByRef.get(refId);
-        if (catalog?.plain && catalog.plain.isActive === false) return null;
-
-        const inventoryName = namesByRef.get(refId) || catalog?.plain?.name || refId;
-        return {
-          refId,
-          inventoryName,
-          stats,
-          row: catalog?.row || null,
-          plain: catalog?.plain || null,
-        };
-      })
-      .filter(Boolean)
-      .sort((a, b) => String(a.inventoryName).localeCompare(String(b.inventoryName)));
+    return items.sort((a, b) => {
+      const orderA = Number(a.plain?.displayOrder ?? a.plain?.metadata?.displayOrder ?? 0) || 0;
+      const orderB = Number(b.plain?.displayOrder ?? b.plain?.metadata?.displayOrder ?? 0) || 0;
+      if (orderA !== orderB) return orderA - orderB;
+      return String(a.inventoryName).localeCompare(String(b.inventoryName));
+    });
   }
 
   async getPublishedForWebsite(refId) {
-    const published = await this.listPublishedForWebsite();
-    return published.find((item) => item.refId === refId) || null;
+    const id = trimText(refId);
+    if (!id) return null;
+
+    const row = await CompanyVenture.findOne({ where: { refId: id } });
+    if (row) {
+      const plain = row.get({ plain: true });
+      if (!this.isWebsiteVisible(plain)) return null;
+      if (!this.isAdminSyncedCatalog(plain)) return null;
+      if (this.isAutomatedTestRef(plain.refId)) return null;
+
+      const [statsByRef, namesByRef, layoutRows] = await Promise.all([
+        this.getPlotStatsByVentureRefs([id]),
+        this.getInventoryNameByRefs([id]),
+        PlotLayoutConfiguration.findAll({ where: { ventureRef: id } }),
+      ]);
+
+      const layoutMediaFallback = [];
+      layoutRows.forEach((layoutRow) => {
+        const marketing = extractLayoutMarketing(layoutRow.get({ plain: true }));
+        [
+          marketing.image,
+          marketing.banner,
+          marketing.thumbnail,
+          ...(Array.isArray(marketing.gallery) ? marketing.gallery : []),
+        ].forEach((url) => {
+          if (isUsableMedia(url)) layoutMediaFallback.push(url.trim());
+        });
+      });
+
+      return {
+        refId: id,
+        inventoryName: namesByRef.get(id) || plain.name || id,
+        stats: statsByRef.get(id) || emptyStats(),
+        row,
+        plain,
+        layoutCount: layoutRows.length,
+        layoutMediaFallback: uniqueMedia(layoutMediaFallback),
+      };
+    }
+
+    return null;
   }
 
   trustCatalogProfile(plain, inventoryName) {
     if (!plain) return false;
     const meta = plain.metadata && typeof plain.metadata === 'object' ? plain.metadata : {};
-    if (meta.ignoreSeedProfile === true) return false;
     if (meta.syncedFromAdmin === true || meta.source === 'admin') return true;
+    // Catalog-published ventures are trusted even before layouts/plots exist.
+    if (plain.publishStatus === 'PUBLISHED' || plain.showOnWebsite === true) return true;
+    if (meta.ignoreSeedProfile === true) {
+      // Still trust inventory rows that already carry usable admin-like media.
+      const hasMedia = [
+        meta.banner,
+        meta.cover,
+        meta.thumbnail,
+        meta.image,
+        plain.banner,
+        plain.cover,
+        ...(Array.isArray(meta.gallery) ? meta.gallery : []),
+      ].some((url) => isUsableMedia(url));
+      const hasAmenities = normalizeAmenities(meta.amenities).length > 0;
+      if (hasMedia || hasAmenities || meta.description || meta.shortDescription || plain.shortDescription || plain.detailedDescription) return true;
+      return false;
+    }
     return normalizeKey(plain.name) === normalizeKey(inventoryName);
   }
 
@@ -572,17 +999,28 @@ class VentureCatalogService {
     const city = trusted ? (plain.city || meta.city || null) : null;
     const state = trusted ? (plain.state && plain.state !== '—' ? plain.state : (meta.state || null)) : null;
     const district = trusted ? (plain.district || meta.district || null) : null;
-    const locality = trusted ? (plain.locality || meta.village || meta.locality || null) : null;
+    const locality = trusted
+      ? (plain.locality || meta.village || meta.locality || null)
+      : null;
+    const country = trusted ? (plain.country || meta.country || 'India') : null;
+    const address = trusted ? (plain.address || meta.address || null) : null;
+    const landmark = trusted ? (plain.landmark || meta.landmark || null) : null;
+
+    const cover = trusted
+      ? (
+        [plain.cover, meta.cover, meta.thumbnail, plain.banner, meta.banner]
+          .find((url) => isUsableMedia(url)) || null
+      )
+      : null;
 
     const galleryImages = trusted
       ? uniqueMedia([
-        meta.banner,
-        meta.thumbnail,
+        plain.banner || meta.banner,
+        cover,
         meta.image,
         ...(Array.isArray(meta.gallery) ? meta.gallery : []),
         meta.layoutPlan,
         meta.masterPlan,
-        meta.logo,
       ].filter((url) => {
         if (!isUsableMedia(url)) return false;
         const lower = url.toLowerCase();
@@ -590,10 +1028,31 @@ class VentureCatalogService {
       }))
       : [];
 
+    // If venture media is empty, borrow layout marketing images (list + detail BC).
+    if (!galleryImages.length) {
+      const fallback = [
+        ...(Array.isArray(item.layoutMediaFallback) ? item.layoutMediaFallback : []),
+      ];
+      if (Array.isArray(item.layouts)) {
+        item.layouts.forEach((layout) => {
+          fallback.push(
+            layout?.image,
+            layout?.banner,
+            layout?.thumbnail,
+            ...(Array.isArray(layout?.gallery) ? layout.gallery : [])
+          );
+        });
+      }
+      uniqueMedia(fallback).forEach((url) => {
+        if (!String(url).toLowerCase().includes('.pdf')) galleryImages.push(url);
+      });
+    }
+
     const image = galleryImages[0] || null;
     const catalogRate = trusted
       ? Number(
-        meta.pricePerSqYard
+        plain.pricePerSqYard
+          ?? meta.pricePerSqYard
           ?? plain.currentPrice
           ?? meta.currentPrice
           ?? plain.basePrice
@@ -601,67 +1060,121 @@ class VentureCatalogService {
           ?? 0
       ) || 0
       : 0;
-    const startingPrice = catalogRate || stats.minRatePerSqYard || stats.startingPrice || 0;
+
+    const hasPlots = Number(stats.totalPlots || 0) > 0;
+    const layouts = Array.isArray(item.layouts) ? item.layouts : [];
+    const layoutCount = Number(item.layoutCount != null ? item.layoutCount : layouts.length) || 0;
+    const hasLayouts = layoutCount > 0 || layouts.length > 0;
+    const primaryLayout = layouts[0] || null;
+    const availabilityStatus = hasLayouts ? 'LIVE' : 'COMING_SOON';
+
+    // Starting price: prefer live inventory rates when plots exist, else list rate.
+    const startingPrice = hasPlots
+      ? (stats.minRatePerSqYard || stats.startingPrice || catalogRate || 0)
+      : (catalogRate || 0);
     const nearbyPlaces = trusted ? buildNearbyPlaces(meta) : buildNearbyPlaces({});
     const hasNearby = Object.values(nearbyPlaces).some((value) => (
       Array.isArray(value) ? value.length > 0 : Boolean(value)
     ));
 
-    const latitude = trusted ? trimText(meta.latitude) : null;
-    const longitude = trusted ? trimText(meta.longitude) : null;
+    const latitude = trusted ? trimText(plain.latitude || meta.latitude) : null;
+    const longitude = trusted ? trimText(plain.longitude || meta.longitude) : null;
     const mapUrl = trusted
-      ? (trimText(meta.mapUrl)
+      ? (trimText(plain.mapUrl || meta.mapUrl)
         || (latitude && longitude
           ? `https://www.google.com/maps?q=${encodeURIComponent(`${latitude},${longitude}`)}`
           : null))
       : null;
+
+    const introVideo = trusted
+      ? (trimText(plain.introVideo || meta.introVideo) || uniqueMedia(meta.videos || [])[0] || null)
+      : null;
+    const maintenanceCharges = trusted
+      ? (Number(plain.maintenanceCharges ?? meta.maintenanceCharges ?? meta.developmentCharges ?? 0) || null)
+      : null;
+    const priceVisibility = trusted
+      ? (plain.priceVisibility || meta.priceVisibility || 'PUBLIC')
+      : 'PUBLIC';
+    const hidePrice = String(priceVisibility).toUpperCase() === 'HIDDEN';
+    const projectType = trusted
+      ? (plain.propertyType || meta.projectType || meta.propertyType || 'Open Plots')
+      : 'Open Plots';
+
+    const plotStatistics = hasPlots
+      ? {
+        total: stats.totalPlots,
+        available: stats.availablePlots,
+        reserved: stats.reservedPlots,
+        booked: stats.bookedPlots,
+        sold: stats.soldPlots,
+        blocked: stats.blockedPlots,
+        registered: stats.registeredPlots || 0,
+      }
+      : null;
+
+    const lifecycleStatus = trusted
+      ? (plain.lifecycleStatus || meta.status || (plain.isActive === false ? 'Inactive' : 'Active'))
+      : (plain.isActive === false ? 'Inactive' : 'Active');
 
     return {
       id: item.refId,
       refId: item.refId,
       name,
       shortName: trusted ? (meta.shortName || null) : null,
-      code: trusted ? (plain.code || meta.code || null) : null,
+      code: trusted ? (plain.code || meta.projectCode || meta.code || null) : null,
+      projectCode: trusted ? (plain.code || meta.projectCode || meta.code || null) : null,
       developer: trusted ? (meta.developer || null) : null,
+      country,
       state: state || null,
       district,
       city,
       locality,
       village: locality,
-      propertyType: trusted
-        ? (plain.propertyType || meta.propertyType || 'Open Plots')
-        : 'Open Plots',
-      status: trusted
-        ? (meta.status || (plain.isActive === false ? 'Inactive' : 'Active'))
-        : (plain.isActive === false ? 'Inactive' : 'Active'),
-      description: trusted ? (meta.description || null) : null,
-      shortDescription: trusted ? (meta.shortDescription || null) : null,
+      address,
+      landmark,
+      propertyType: projectType,
+      projectType,
+      status: availabilityStatus === 'COMING_SOON' ? 'Coming Soon' : lifecycleStatus,
+      lifecycleStatus,
+      availabilityStatus,
+      description: trusted
+        ? (plain.detailedDescription || meta.detailedDescription || meta.description || null)
+        : null,
+      shortDescription: trusted
+        ? (plain.shortDescription || meta.shortDescription || null)
+        : null,
+      detailedDescription: trusted
+        ? (plain.detailedDescription || meta.detailedDescription || meta.description || null)
+        : null,
       totalArea: trusted ? (meta.totalArea || meta.totalAreaAcres || null) : null,
-      possessionDate: trusted ? (meta.possessionDate || meta.possession || null) : null,
+      launchDate: trusted ? (plain.launchDate || meta.launchDate || null) : null,
+      possessionDate: trusted
+        ? (plain.possessionDate || meta.possessionDate || meta.possession || null)
+        : null,
       facing: trusted ? (meta.facing || null) : null,
       developmentStatus: trusted ? (meta.developmentStatus || meta.status || null) : null,
       numberOfBlocks: trusted
         ? (meta.numberOfBlocks || meta.blocks || meta.totalBlocks || null)
         : null,
       highlights: trusted && Array.isArray(meta.highlights)
-        ? meta.highlights.filter((item) => typeof item === 'string' && item.trim())
+        ? meta.highlights.filter((entry) => typeof entry === 'string' && entry.trim())
         : [],
-      basePrice: trusted
-        ? (Number(plain.basePrice ?? meta.basePrice ?? 0) || null)
+      basePrice: trusted && !hidePrice
+        ? (Number(plain.basePrice ?? meta.basePrice ?? catalogRate ?? 0) || null)
         : null,
-      currentPrice: trusted
+      currentPrice: trusted && !hidePrice
         ? (Number(plain.currentPrice ?? meta.currentPrice ?? catalogRate ?? 0) || null)
         : null,
-      pricePerSqYard: trusted
-        ? (Number(meta.pricePerSqYard ?? catalogRate ?? 0) || null)
+      pricePerSqYard: trusted && !hidePrice
+        ? (Number(plain.pricePerSqYard ?? meta.pricePerSqYard ?? catalogRate ?? 0) || null)
         : null,
       registrationCharges: trusted
-        ? (Number(meta.registrationCharges ?? 0) || null)
+        ? (Number(plain.registrationCharges ?? meta.registrationCharges ?? 0) || null)
         : null,
-      developmentCharges: trusted
-        ? (Number(meta.developmentCharges ?? 0) || null)
-        : null,
-      startingPrice,
+      maintenanceCharges,
+      developmentCharges: maintenanceCharges,
+      priceVisibility,
+      startingPrice: hidePrice ? null : (startingPrice || null),
       approvalType: trusted ? (meta.approvalType || meta.approval || null) : null,
       approval: trusted ? (meta.approval || meta.approvalType || null) : null,
       dtcpNumber: trusted ? (meta.dtcp || meta.dtcpNumber || null) : null,
@@ -670,19 +1183,46 @@ class VentureCatalogService {
       registration: trusted ? (meta.registration || null) : null,
       readyToRegister: trusted ? Boolean(meta.readyToRegister) : false,
       image,
-      banner: trusted && isUsableMedia(meta.banner) ? meta.banner : image,
-      thumbnail: trusted && isUsableMedia(meta.thumbnail) ? meta.thumbnail : image,
+      banner: trusted && isUsableMedia(plain.banner || meta.banner)
+        ? (plain.banner || meta.banner)
+        : image,
+      cover: cover || image,
+      thumbnail: cover || image,
       logo: trusted && isUsableMedia(meta.logo) ? meta.logo : null,
       gallery: galleryImages,
-      videos: trusted ? uniqueMedia(meta.videos || meta.videoGallery || []) : [],
+      introVideo,
+      videos: trusted
+        ? uniqueMedia(introVideo ? [introVideo, ...(meta.videos || [])] : (meta.videos || meta.videoGallery || []))
+        : [],
       images360: trusted ? uniqueMedia(meta.images360 || meta.media360 || meta.tour360 || []) : [],
       layoutPlan: trusted && isUsableMedia(meta.layoutPlan) ? meta.layoutPlan : null,
       masterPlan: trusted && isUsableMedia(meta.masterPlan) ? meta.masterPlan : null,
-      brochure: trusted && isUsableMedia(meta.brochure) ? meta.brochure : null,
-      documents: trusted ? buildDocuments(meta) : [],
+      brochure: trusted && isUsableMedia(plain.brochure || meta.brochure)
+        ? (plain.brochure || meta.brochure)
+        : null,
+      documents: trusted ? buildDocuments({ ...meta, brochure: plain.brochure || meta.brochure }) : [],
       amenities: trusted ? normalizeAmenities(meta.amenities) : [],
+      specifications: trusted
+        ? (
+          Array.isArray(meta.specifications)
+            ? meta.specifications.filter((entry) => {
+              if (typeof entry === 'string') return Boolean(entry.trim());
+              if (entry && typeof entry === 'object') {
+                return Boolean(trimText(entry.label || entry.name || entry.key || entry.value));
+              }
+              return false;
+            }).map((entry) => {
+              if (typeof entry === 'string') return { label: entry.trim(), value: null };
+              return {
+                label: trimText(entry.label || entry.name || entry.key) || 'Specification',
+                value: trimText(entry.value || entry.detail || entry.description),
+              };
+            })
+            : []
+        )
+        : [],
       infrastructure: trusted && Array.isArray(meta.infrastructure) ? meta.infrastructure : [],
-      landmarks: trusted ? normalizeLandmarks(meta.landmarks) : [],
+      landmarks: trusted ? normalizeLandmarks(meta.landmarks || landmark) : [],
       nearbyPlaces: hasNearby ? nearbyPlaces : null,
       latitude,
       longitude,
@@ -690,12 +1230,32 @@ class VentureCatalogService {
       location: [locality, city, district, state].filter(Boolean).join(', ') || null,
       contact: trusted ? buildContact(meta) : null,
       salesContact: trusted ? buildContact(meta) : null,
-      totalPlots: stats.totalPlots,
-      availablePlots: stats.availablePlots,
-      reservedPlots: stats.reservedPlots,
-      bookedPlots: stats.bookedPlots,
-      soldPlots: stats.soldPlots,
-      blockedPlots: stats.blockedPlots,
+      slug: trusted ? (plain.slug || meta.slug || null) : null,
+      metaTitle: trusted ? (plain.metaTitle || meta.metaTitle || null) : null,
+      metaDescription: trusted ? (plain.metaDescription || meta.metaDescription || null) : null,
+      keywords: trusted ? (plain.keywords || meta.keywords || null) : null,
+      featured: trusted ? Boolean(plain.featured ?? meta.featured) : false,
+      showOnWebsite: trusted ? (plain.showOnWebsite !== false && meta.showOnWebsite !== false) : true,
+      publishStatus: trusted
+        ? (plain.publishStatus || meta.publishStatus || 'PUBLISHED')
+        : 'PUBLISHED',
+      displayOrder: Number(plain.displayOrder ?? meta.displayOrder ?? 0) || 0,
+      // Child modules — always present; empty/null when unavailable
+      layout: primaryLayout,
+      layouts,
+      layoutCount,
+      plots: [],
+      hasLayouts,
+      hasPlots,
+      totalPlots: hasPlots ? stats.totalPlots : null,
+      availablePlots: hasPlots ? stats.availablePlots : null,
+      reservedPlots: hasPlots ? stats.reservedPlots : null,
+      bookedPlots: hasPlots ? stats.bookedPlots : null,
+      soldPlots: hasPlots ? stats.soldPlots : null,
+      blockedPlots: hasPlots ? stats.blockedPlots : null,
+      registeredPlots: hasPlots ? (stats.registeredPlots || 0) : null,
+      statistics: plotStatistics,
+      stats: plotStatistics,
       minPlotSize: trusted ? (meta.minPlotSize || meta.minimumPlotSize || null) : null,
     };
   }

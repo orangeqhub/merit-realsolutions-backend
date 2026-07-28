@@ -34,4 +34,11 @@ router.get(
   plotInventoryController.getLayoutPlots
 );
 
+router.put(
+  '/layouts/:layoutId/profile',
+  authMiddleware,
+  authorizeRoles('ADMIN'),
+  plotInventoryController.upsertLayoutProfile
+);
+
 module.exports = router;

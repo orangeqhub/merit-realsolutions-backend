@@ -33,6 +33,8 @@ module.exports = (sequelize, DataTypes) => {
     preferredDate: DataTypes.DATEONLY,
     preferredTime: DataTypes.STRING,
     customerNotes: DataTypes.TEXT,
+    vehiclePreference: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'COMPANY' },
+    transportStatus: { type: DataTypes.STRING(32), allowNull: false, defaultValue: 'REQUESTED' },
     workflowStatus: {
       type: DataTypes.STRING(32),
       allowNull: false,

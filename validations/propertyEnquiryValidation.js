@@ -57,6 +57,12 @@ const websiteEnquiryRules = [
   body('preferredDate').optional(optional()).isISO8601(),
 
   body('preferredTime').optional(optional()).isString(),
+  body('vehiclePreference').optional(optional()).isIn(['COMPANY', 'SELF']),
+  body('pickupAddress').optional(optional()).isString(),
+  body('pickupLandmark').optional(optional()).isString(),
+  body('selfArrangementConfirmed').optional(optional()).isBoolean(),
+  body('expectedArrivalTime').optional(optional()).isString(),
+  body('transportRemarks').optional(optional()).isString(),
 
   body('additionalNotes').optional(optional()).isString(),
 

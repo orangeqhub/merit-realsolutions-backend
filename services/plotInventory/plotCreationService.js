@@ -4,6 +4,8 @@ const { sequelize, PlotInventoryPlot } = require('../../models');
 const plotValidationService = require('./plotValidationService');
 const layoutStatisticsService = require('./layoutStatisticsService');
 const mapRefreshService = require('./mapRefreshService');
+const layoutLockService = require('./layoutLockService');
+const layoutValidationService = require('./layoutValidationService');
 
 const PLOT_STATUSES = ['Available', 'Reserved', 'Booked', 'Sold', 'Blocked'];
 
@@ -136,6 +138,12 @@ class PlotCreationService {
       source = SOURCES.EXCEL,
     } = context;
 
+    const {
+      mapLegacyStatusToLifecycle,
+      mapLegacyStatusToBookingState,
+      defaultPlotModuleFields,
+    } = require('../../utils/plotDomainHelpers');
+
     return normalizedPlots.map((plot, index) => {
       const polygonPoints = plot.polygonPoints || [];
       const centroid =
@@ -145,6 +153,18 @@ class PlotCreationService {
 
       const areaSqYards = Number(plot.areaSqYards) || 0;
       const ratePerSqYard = Number(plot.ratePerSqYard) || 0;
+      const status = plot.status || 'Available';
+      const defaults = defaultPlotModuleFields({
+        lifecycleStatus: mapLegacyStatusToLifecycle(status),
+        bookingState: mapLegacyStatusToBookingState(status),
+        area: areaSqYards,
+        currentPrice: Number(plot.totalPrice) || areaSqYards * ratePerSqYard,
+        basePrice: Number(plot.totalPrice) || areaSqYards * ratePerSqYard,
+        isCorner: Boolean(plot.metadata?.cornerPlot),
+        roadWidth: plot.metadata?.roadWidthFeet != null
+          ? Number(plot.metadata.roadWidthFeet)
+          : undefined,
+      });
 
       return {
         plotRef: buildPlotRef(baseIndex + index),
@@ -156,7 +176,7 @@ class PlotCreationService {
         areaSqYards,
         ratePerSqYard,
         totalPrice: Number(plot.totalPrice) || areaSqYards * ratePerSqYard,
-        status: plot.status || 'Available',
+        status,
         facing: plot.facing || 'East',
         shapeType: plot.shapeType || 'POLYGON',
         polygonPoints,
@@ -166,6 +186,25 @@ class PlotCreationService {
           ...(plot.metadata || {}),
           source: plot.metadata?.source || source,
         },
+        // Plot Module V1 dual-write on create (additive; legacy status retained).
+        propertyType: defaults.propertyType,
+        areaUnit: defaults.areaUnit,
+        area: defaults.area,
+        lifecycleStatus: defaults.lifecycleStatus,
+        bookingState: defaults.bookingState,
+        ownershipType: defaults.ownershipType,
+        currentPrice: defaults.currentPrice,
+        basePrice: defaults.basePrice,
+        isCorner: defaults.isCorner,
+        isPremium: defaults.isPremium,
+        isBlocked: defaults.isBlocked,
+        isLitigation: defaults.isLitigation,
+        isMortgaged: defaults.isMortgaged,
+        isVerified: defaults.isVerified,
+        isFeatured: defaults.isFeatured,
+        isDeleted: defaults.isDeleted,
+        attributes: defaults.attributes,
+        roadWidth: defaults.roadWidth,
         createdBy,
         updatedBy: createdBy,
       };
@@ -231,6 +270,14 @@ class PlotCreationService {
       const error = new Error('At least one plot is required');
       error.status = 400;
       throw error;
+    }
+
+    const layoutRef = layoutValidationService.requireLayoutRef(layoutId);
+
+    // REPLACE wipes existing plot geometry — enforce layout lock.
+    if (mode === MODES.REPLACE) {
+      await layoutLockService.syncAutoLockFromSales(layoutRef, { userId: createdBy });
+      await layoutLockService.assertDestructiveAllowed(layoutRef, 'replace_geometry');
     }
 
     const normalizedPlots = this.normalizePlotBatch(rawPlots, source);

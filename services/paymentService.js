@@ -3,6 +3,18 @@ const installmentPaymentService = require('./installmentPaymentService');
 const bookingRepository = require('../repositories/bookingRepository');
 
 class PaymentService {
+  get engine() {
+    return require('./payment/paymentEngine');
+  }
+
+  get receiptEngine() {
+    return require('./payment/receiptInstallmentEngine');
+  }
+
+  get runtime() {
+    return require('./payment/paymentRuntime');
+  }
+
   toResponse(payment) {
     return installmentPaymentService.formatPayment(payment);
   }
